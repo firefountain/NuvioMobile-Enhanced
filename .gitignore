@@ -33,6 +33,9 @@ AGENTS.md
 PERFORMANCE_FINDINGS.md
 scripts/*
 !scripts/sign-ios-device-app.py
+# Fork (firefountain): fork tooling and the download test server are tracked.
+!scripts/fork/
+!scripts/download-test-server.py
 iosApp/Configuration/DeviceSigning.local.json
 
 # Local MPVKit iOS build environment (sparse APFS image, see MPVKit docs)

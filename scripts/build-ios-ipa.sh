@@ -38,6 +38,14 @@ build_environment=(
 if [[ -n "${NUVIO_KOTLIN_NATIVE_JVMARGS:-}" ]]; then
     build_environment+=("ORG_GRADLE_PROJECT_kotlin.native.jvmArgs=${NUVIO_KOTLIN_NATIVE_JVMARGS}")
 fi
+# Fork (firefountain): optional version overrides used by scripts/fork/build-ipa.sh.
+if [[ -n "${NUVIO_APP_VERSION_NAME:-}" ]]; then
+    build_environment+=("ORG_GRADLE_PROJECT_nuvio.app.versionName=${NUVIO_APP_VERSION_NAME}")
+fi
+extra_settings=()
+if [[ -n "${NUVIO_XCODEBUILD_EXTRA_SETTINGS:-}" ]]; then
+    read -r -a extra_settings <<< "${NUVIO_XCODEBUILD_EXTRA_SETTINGS}"
+fi
 "${build_environment[@]}" \
     xcodebuild \
     -project iosApp/iosApp.xcodeproj \
@@ -49,6 +57,7 @@ fi
     CODE_SIGNING_ALLOWED=NO \
     CODE_SIGNING_REQUIRED=NO \
     CODE_SIGN_IDENTITY= \
+    ${extra_settings[@]+"${extra_settings[@]}"} \
     build
 
 products_directory="${derived_data}/Build/Products/${configuration}-iphoneos"

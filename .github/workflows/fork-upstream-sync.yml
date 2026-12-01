@@ -1,0 +1,158 @@
+# Fork (firefountain): brings upstream changes in through a pull request, never directly.
+#
+# Daily (and on demand) this workflow:
+#   1. fetches luqmanfadlli/NuvioMobile-Enhanced (branch `enhanced` and its releases),
+#   2. fast-forwards this fork's `enhanced` branch, which mirrors upstream untouched,
+#   3. merges upstream into a new `upstream-sync/<upstream-sha>` branch cut from `main`,
+#   4. opens a pull request into `main` and starts the download tests on it, or
+#      opens an issue listing the conflicting files when the merge needs a human.
+#
+# It never pushes to `main`, never force-pushes, and never resolves conflicts by picking a side.
+name: Fork upstream sync
+
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  actions: write
+
+concurrency:
+  group: fork-upstream-sync
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_REPO: luqmanfadlli/NuvioMobile-Enhanced
+  UPSTREAM_BRANCH: enhanced
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Fetch upstream
+        id: fetch
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream "https://github.com/${UPSTREAM_REPO}.git"
+          git fetch --no-tags upstream "${UPSTREAM_BRANCH}"
+          upstream_sha="$(git rev-parse "upstream/${UPSTREAM_BRANCH}")"
+          echo "sha=${upstream_sha}" >> "${GITHUB_OUTPUT}"
+          echo "short=${upstream_sha:0:10}" >> "${GITHUB_OUTPUT}"
+          latest_release="$(gh release list --repo "${UPSTREAM_REPO}" --limit 1 --json tagName,isPrerelease,publishedAt --jq '.[0] | "\(.tagName) (\(if .isPrerelease then "pre-release" else "release" end), \(.publishedAt[:10]))"' || echo unknown)"
+          echo "release=${latest_release}" >> "${GITHUB_OUTPUT}"
+          if git merge-base --is-ancestor "${upstream_sha}" HEAD; then
+            echo "main already contains upstream ${upstream_sha:0:10}."
+            echo "needed=false" >> "${GITHUB_OUTPUT}"
+          else
+            echo "needed=true" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Fast-forward the upstream mirror branch
+        run: |
+          git fetch --no-tags origin "${UPSTREAM_BRANCH}"
+          if git merge-base --is-ancestor "origin/${UPSTREAM_BRANCH}" "upstream/${UPSTREAM_BRANCH}"; then
+            git push origin "upstream/${UPSTREAM_BRANCH}:refs/heads/${UPSTREAM_BRANCH}"
+          else
+            echo "::warning::origin/${UPSTREAM_BRANCH} has diverged from upstream; not touching it."
+          fi
+
+      - name: Merge upstream into an integration branch
+        if: steps.fetch.outputs.needed == 'true'
+        id: merge
+        env:
+          SHORT: ${{ steps.fetch.outputs.short }}
+        run: |
+          branch="upstream-sync/${SHORT}"
+          echo "branch=${branch}" >> "${GITHUB_OUTPUT}"
+          if git ls-remote --exit-code --heads origin "${branch}" >/dev/null; then
+            echo "Branch ${branch} already exists; nothing new to do."
+            echo "result=exists" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          git switch -c "${branch}"
+          old_build="$(sed -nE 's/^CURRENT_PROJECT_VERSION=([0-9]+).*/\1/p' iosApp/Configuration/Version.xcconfig)"
+          if git merge --no-ff --no-edit -m "Merge upstream ${UPSTREAM_REPO}@${SHORT} into main" "upstream/${UPSTREAM_BRANCH}"; then
+            new_build="$(sed -nE 's/^CURRENT_PROJECT_VERSION=([0-9]+).*/\1/p' iosApp/Configuration/Version.xcconfig)"
+            if [[ "${new_build}" != "${old_build}" ]]; then
+              # New upstream build number: the fork revision starts again at 1 (162.3 -> 163.1).
+              sed -i -E 's/^FORK_REVISION=.*/FORK_REVISION=1/' scripts/fork/fork.env
+              git commit -am "chore(fork): reset fork revision for upstream build ${new_build}"
+            fi
+            git push origin "${branch}"
+            echo "result=merged" >> "${GITHUB_OUTPUT}"
+          else
+            git diff --name-only --diff-filter=U | sort > "${RUNNER_TEMP}/conflicts.txt"
+            git merge --abort
+            echo "result=conflict" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Open the integration pull request
+        if: steps.merge.outputs.result == 'merged'
+        env:
+          BRANCH: ${{ steps.merge.outputs.branch }}
+          SHA: ${{ steps.fetch.outputs.sha }}
+          RELEASE: ${{ steps.fetch.outputs.release }}
+        run: |
+          {
+            echo "Automated upstream sync. **Do not merge until the checks pass and the download changes still apply.**"
+            echo
+            echo "- Upstream: \`${UPSTREAM_REPO}@${SHA}\`"
+            echo "- Latest upstream release: ${RELEASE}"
+            echo "- Fork patches touched by this merge:"
+            git diff --name-only "origin/main...${BRANCH}" -- \
+              composeApp/src/iosMain/kotlin/com/nuvio/app/features/downloads \
+              composeApp/src/commonMain/kotlin/com/nuvio/app/features/downloads \
+              iosApp/iosApp/OrientationLockCoordinator.swift iosApp/iosApp.xcodeproj scripts/build-ios-ipa.sh \
+              | sed 's/^/  - `/; s/$/`/' || true
+            echo
+            echo "<details><summary>Upstream commits</summary>"
+            echo
+            git log --no-merges --format='- %s (%h)' "origin/main..upstream/${UPSTREAM_BRANCH}" | head -n 200
+            echo
+            echo "</details>"
+            echo
+            echo "Checklist before merging: tests green · IPA builds (run *Fork iOS* on this branch) · bundle ID still \`$(sed -nE 's/^FORK_BUNDLE_ID=//p' scripts/fork/fork.env)\` · see FORK.md."
+          } > "${RUNNER_TEMP}/body.md"
+          gh pr create --base main --head "${BRANCH}" \
+            --title "Upstream sync: ${UPSTREAM_REPO}@${SHA:0:10}" \
+            --body-file "${RUNNER_TEMP}/body.md"
+          # Pull requests opened with GITHUB_TOKEN do not trigger workflows; start the tests explicitly.
+          gh workflow run fork-ios.yml --ref "${BRANCH}" -f run_tests=true -f build_ipa=false
+
+      - name: Report merge conflicts
+        if: steps.merge.outputs.result == 'conflict'
+        env:
+          SHA: ${{ steps.fetch.outputs.sha }}
+        run: |
+          title="Upstream sync needs manual merge (${UPSTREAM_REPO}@${SHA:0:10})"
+          if gh issue list --state open --search "in:title \"${title}\"" --json number --jq 'length' | grep -qv '^0$'; then
+            echo "Issue already open."; exit 0
+          fi
+          {
+            echo "Merging upstream \`${SHA}\` into \`main\` conflicts in:"
+            echo
+            sed 's/^/- `/; s/$/`/' "${RUNNER_TEMP}/conflicts.txt"
+            echo
+            echo "Resolve locally (see FORK.md → *Syncing upstream*):"
+            echo
+            echo '```sh'
+            echo "git fetch upstream && git switch main && git pull"
+            echo "git switch -c upstream-sync/${SHA:0:10}"
+            echo "git merge upstream/${UPSTREAM_BRANCH}"
+            echo "# resolve, keeping the fork's download changes; then run the tests"
+            echo "git push -u origin upstream-sync/${SHA:0:10} && gh pr create --base main"
+            echo '```'
+          } > "${RUNNER_TEMP}/issue.md"
+          gh issue create --title "${title}" --body-file "${RUNNER_TEMP}/issue.md"
