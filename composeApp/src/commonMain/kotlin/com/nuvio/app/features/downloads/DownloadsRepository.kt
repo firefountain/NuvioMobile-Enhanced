@@ -190,6 +190,8 @@ object DownloadsRepository {
         showMeta: MetaDetails? = null,
         // Fork (firefountain): let OFFICE download and shrink the file first.
         viaOffice: Boolean = false,
+        /** With [viaOffice]: devices that should get the file; empty = every device of the profile. */
+        officeTargetDeviceIds: List<String> = emptyList(),
     ): DownloadEnqueueResult {
         ensureLoaded()
 
@@ -228,7 +230,10 @@ object DownloadsRepository {
             ?.firstOrNull { it.season == seasonNumber && it.episode == episodeNumber }
             ?.thumbnail
 
-        val replacement = replaceExistingDownload(logicalKey)
+        val sendOnlyToOtherDevices = viaOffice && officeTargetDeviceIds.isNotEmpty() &&
+            OfficeRelay.thisDeviceId() !in officeTargetDeviceIds
+        // Sending to other devices must never touch this device's own copy.
+        val replacement = if (sendOnlyToOtherDevices) null else replaceExistingDownload(logicalKey)
         val replacedExisting = replacement != null
         val currentItems = _uiState.value.items.toMutableList()
         replacement?.let { currentItems.removeAll { item -> item.id == it.id } }
@@ -281,12 +286,23 @@ object DownloadsRepository {
         ).let { item ->
             if (viaOffice) {
                 item.copy(
-                    office = OfficeLink(clientJobId = newOfficeClientJobId()),
+                    office = OfficeLink(clientJobId = newOfficeClientJobId(), targetDeviceIds = officeTargetDeviceIds),
                     transfer = item.transfer.copy(phase = DownloadPhase.OnOffice.name),
                 )
             } else {
                 item
             }
+        }
+        if (sendOnlyToOtherDevices) {
+            // Only other devices get it: hand it to OFFICE without a download on this device.
+            OfficeRelay.submitForOtherDevices(queuedItem, officeTargetDeviceIds) { error ->
+                scope.launch {
+                    com.nuvio.app.core.ui.NuvioToastController.show(
+                        error ?: runBlocking { getString(Res.string.downloads_fork_sent_to_office) },
+                    )
+                }
+            }
+            return DownloadEnqueueResult.Queued
         }
         currentItems.add(0, queuedItem)
         publish(currentItems)

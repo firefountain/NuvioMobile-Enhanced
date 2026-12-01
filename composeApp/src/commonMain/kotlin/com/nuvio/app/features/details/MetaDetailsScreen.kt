@@ -1677,7 +1677,21 @@ fun MetaDetailsScreen(
 
                         val activeBatchPlan by BatchDownloadCoordinator.activePlan.collectAsStateWithLifecycle()
                         val officeEndpoint by OfficeRelay.endpoint.collectAsStateWithLifecycle()
-                        activeBatchPlan?.let { plan ->
+                        var showOfficePicker by remember { mutableStateOf(false) }
+                        if (showOfficePicker) {
+                            com.nuvio.app.features.downloads.OfficeDevicePickerDialog(
+                                onDismiss = { showOfficePicker = false },
+                                onSend = { targets ->
+                                    showOfficePicker = false
+                                    val message = when (BatchDownloadCoordinator.queuePlan(viaOffice = true, officeTargetDeviceIds = targets)) {
+                                        BatchQueueResult.Queued -> Res.string.downloads_fork_sent_to_office
+                                        BatchQueueResult.NothingToQueue -> Res.string.season_download_no_source_found
+                                    }
+                                    detailsScope.launch { NuvioToastController.show(getString(message)) }
+                                },
+                            )
+                        }
+                        activeBatchPlan?.takeIf { !showOfficePicker }?.let { plan ->
                             BatchDownloadDialog(
                                 plan = plan,
                                 isEpisodeWatched = { ep ->
@@ -1694,13 +1708,7 @@ fun MetaDetailsScreen(
                                     detailsScope.launch { NuvioToastController.show(getString(message)) }
                                 },
                                 onConfirmViaOffice = if (officeEndpoint != null) {
-                                    {
-                                        val message = when (BatchDownloadCoordinator.queuePlan(viaOffice = true)) {
-                                            BatchQueueResult.Queued -> Res.string.downloads_fork_sent_to_office
-                                            BatchQueueResult.NothingToQueue -> Res.string.season_download_no_source_found
-                                        }
-                                        detailsScope.launch { NuvioToastController.show(getString(message)) }
-                                    }
+                                    { showOfficePicker = true }
                                 } else {
                                     null
                                 },

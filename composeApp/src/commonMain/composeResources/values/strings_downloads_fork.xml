@@ -18,4 +18,9 @@
     <string name="downloads_fork_office_queued">Waiting on OFFICE</string>
     <string name="downloads_fork_office_downloading">OFFICE is downloading • %1$s</string>
     <string name="downloads_fork_office_transcoding">OFFICE is shrinking it • %1$s</string>
+    <string name="downloads_fork_office_pick_title">Where do you want it offline?</string>
+    <string name="downloads_fork_office_pick_this_device">%1$s (this device)</string>
+    <string name="downloads_fork_office_pick_send">Send to OFFICE</string>
+    <string name="downloads_fork_office_pick_cancel">Cancel</string>
+    <string name="downloads_fork_office_pick_unreachable">OFFICE is not reachable (home Wi-Fi or ZeroTier needed): %1$s</string>
 </resources>

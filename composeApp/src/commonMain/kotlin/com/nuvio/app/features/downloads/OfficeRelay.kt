@@ -44,6 +44,8 @@ data class OfficeLink(
     val progress: Float = 0f,
     val message: String? = null,
     val delivered: Boolean = false,
+    /** Devices this download is meant for; empty = every device of the profile. */
+    val targetDeviceIds: List<String> = emptyList(),
 )
 
 object OfficeJobState {
@@ -61,6 +63,28 @@ val DownloadItem.isAwaitingOffice: Boolean
     get() = office != null && office.state != OfficeJobState.READY
 
 // ---------------------------------------------------------------------- wire format (contract v1)
+
+/** OFFICE on the family ZeroTier network. Fork-private build, so the address is built in. */
+internal const val OFFICE_BASE_URL = "http://10.242.133.206:8790"
+
+@Serializable
+internal data class OfficeProvisionRequest(
+    val accountId: String,
+    val profileIndex: Int,
+    val profileName: String,
+    val deviceId: String,
+    val deviceName: String,
+    val platform: String,
+)
+
+@Serializable
+internal data class OfficeProvisionResponse(val token: String? = null, val pluginUrl: String, val api: String, val profileName: String? = null)
+
+@Serializable
+data class OfficeDevice(val id: String, val name: String, val platform: String? = null, val lastSeen: Long = 0L)
+
+@Serializable
+internal data class OfficeDevicesResponse(val devices: List<OfficeDevice> = emptyList())
 
 @Serializable
 internal data class OfficeRelayManifestField(val version: Int = 1, val api: String, val profile: String? = null)
@@ -93,6 +117,8 @@ internal data class OfficeCreateJobRequest(
     val meta: OfficeMetaDto,
     val quality: String = "720p-hevc",
     val subtitles: List<OfficeSubtitleDto> = emptyList(),
+    /** Devices that should receive the file; empty = every device of the profile. */
+    val targetDeviceIds: List<String> = emptyList(),
 )
 
 @Serializable
@@ -116,6 +142,7 @@ internal data class OfficeJobDto(
     val meta: OfficeMetaDto,
     val file: OfficeFileDto? = null,
     val deliveredTo: List<String> = emptyList(),
+    val targetDeviceIds: List<String> = emptyList(),
 )
 
 @Serializable
@@ -197,39 +224,70 @@ object OfficeRelay {
         if (enabled) syncSoon()
     }
 
-    // ------------------------------------------------------------------ discovery
+    // ------------------------------------------------------------------ automatic setup
 
+    /**
+     * Introduces this profile and device to OFFICE (no manual setup): OFFICE returns the profile's
+     * private plugin link, which is added to the profile's plugins so it syncs to its other devices.
+     */
     private suspend fun discover(force: Boolean = false): OfficeEndpoint? {
-        val profile = ProfileRepository.activeProfileId
+        val profileId = ProfileRepository.activeProfileId
         val now = DownloadsClock.nowEpochMs()
-        if (!force && profile == discoveredForProfile && now - discoveredAtMs < DISCOVERY_TTL_MS) return _endpoint.value
-        discoveredForProfile = profile
-        discoveredAtMs = now
-        val found = PluginRepository.uiState.value.repositories.firstNotNullOfOrNull { repository ->
-            runCatching {
-                val response = httpRequestRaw("GET", repository.manifestUrl, mapOf("Accept" to "application/json"), "")
-                if (response.status !in 200..299) return@runCatching null
-                val relay = json.parseToJsonElement(response.body).jsonObject["nuvioRelay"] as? JsonObject
-                    ?: return@runCatching null
-                val field = json.decodeFromJsonElement(OfficeRelayManifestField.serializer(), relay)
-                OfficeEndpoint(field.api.trimEnd('/'), field.profile)
-            }.getOrNull()
+        if (!force && profileId == discoveredForProfile && now - discoveredAtMs < DISCOVERY_TTL_MS && _endpoint.value != null) {
+            return _endpoint.value
         }
-        if (ProfileRepository.activeProfileId == profile) _endpoint.value = found
-        if (found != null) InAppLogger.info(TAG, "OFFICE found for profile ${found.profileName ?: profile}")
-        return found
+        val profile = ProfileRepository.state.value.activeProfile ?: return null
+        if (profile.userId.isBlank()) return null
+        val device = com.nuvio.app.core.auth.currentDeviceClientMetadata()
+        val request = OfficeProvisionRequest(
+            accountId = profile.userId,
+            profileIndex = profile.profileIndex,
+            profileName = profile.name,
+            deviceId = SyncClientIdentity.currentClientId(),
+            deviceName = "${profile.name.ifBlank { "Profile ${profile.profileIndex}" }} · ${device.deviceName}",
+            platform = device.platform,
+        )
+        val response = httpRequestRaw(
+            method = "POST",
+            url = "$OFFICE_BASE_URL/provision",
+            headers = mapOf("Content-Type" to "application/json", "Accept" to "application/json"),
+            body = json.encodeToString(OfficeProvisionRequest.serializer(), request),
+        )
+        if (response.status == 403) error("OFFICE belongs to another Nuvio account")
+        if (response.status !in 200..299) error("OFFICE answered HTTP ${response.status}")
+        val provisioned = json.decodeFromString(OfficeProvisionResponse.serializer(), response.body)
+        if (ProfileRepository.activeProfileId != profileId) return null
+        val known = PluginRepository.uiState.value.repositories.any { it.manifestUrl == provisioned.pluginUrl }
+        if (!known) {
+            // Install OFFICE's plugin into this profile; Nuvio syncs it to the profile's other devices.
+            runCatching { PluginRepository.addRepository(provisioned.pluginUrl) }
+                .onFailure { InAppLogger.warn(TAG, "could not add the OFFICE plugin: ${it.message}") }
+        }
+        val endpoint = OfficeEndpoint(provisioned.api.trimEnd('/'), provisioned.profileName ?: profile.name)
+        discoveredForProfile = profileId
+        discoveredAtMs = now
+        _endpoint.value = endpoint
+        InAppLogger.info(TAG, "OFFICE ready for profile ${endpoint.profileName}")
+        return endpoint
     }
+
+    /** This profile's devices on OFFICE, for "where do you want it offline?". */
+    suspend fun devices(): Result<List<OfficeDevice>> = runCatching {
+        val endpoint = discover() ?: error("OFFICE is not reachable")
+        val response = httpRequestRaw("GET", "${endpoint.api}/devices", mapOf("Accept" to "application/json"), "")
+        if (response.status !in 200..299) error("OFFICE answered HTTP ${response.status}")
+        json.decodeFromString(OfficeDevicesResponse.serializer(), response.body).devices
+    }
+
+    fun thisDeviceId(): String = SyncClientIdentity.currentClientId()
 
     // ------------------------------------------------------------------ sync
 
     suspend fun syncNow() {
         syncMutex.withLock {
             val profile = ProfileRepository.activeProfileId
-            val endpoint = discover() ?: run {
-                markUnreachable("OFFICE plugin is not installed for this profile, or OFFICE is not reachable")
-                return
-            }
             runCatching {
+                val endpoint = discover() ?: return
                 retryPendingCancels(endpoint)
                 submitPending(endpoint)
                 pullJobs(endpoint, profile)
@@ -266,6 +324,7 @@ object OfficeRelay {
                 source = OfficeSourceDto(item.sourceUrl, item.sourceHeaders),
                 meta = item.toOfficeMeta(),
                 subtitles = item.sourceSubtitles.map { OfficeSubtitleDto(it.url, it.language, it.name) },
+                targetDeviceIds = link.targetDeviceIds,
             )
             val response = httpRequestRaw(
                 method = "POST",
@@ -287,7 +346,12 @@ object OfficeRelay {
 
     private suspend fun pullJobs(endpoint: OfficeEndpoint, profile: Int) {
         val state = loadState()
-        val response = httpRequestRaw("GET", "${endpoint.api}/jobs", mapOf("Accept" to "application/json"), "")
+        val response = httpRequestRaw(
+            "GET",
+            "${endpoint.api}/jobs?deviceId=${SyncClientIdentity.currentClientId()}",
+            mapOf("Accept" to "application/json"),
+            "",
+        )
         if (response.status !in 200..299) error("OFFICE answered HTTP ${response.status}")
         val jobs = json.decodeFromString(OfficeJobsResponse.serializer(), response.body)
         if (ProfileRepository.activeProfileId != profile) return
@@ -313,6 +377,33 @@ object OfficeRelay {
                 )
                 if (response.status in 200..299) DownloadsRepository.markOfficeDelivered(item.id)
             }
+    }
+
+    /**
+     * Sends a download to OFFICE for other devices only (this device is not a target), so nothing
+     * is added to this device's downloads. Calls [onDone] with null on success or an error message.
+     */
+    internal fun submitForOtherDevices(item: DownloadItem, targetDeviceIds: List<String>, onDone: (String?) -> Unit) {
+        scope.launch {
+            val error = runCatching {
+                val endpoint = discover() ?: error("OFFICE is not reachable")
+                val request = OfficeCreateJobRequest(
+                    clientJobId = newOfficeClientJobId(),
+                    source = OfficeSourceDto(item.sourceUrl, item.sourceHeaders),
+                    meta = item.toOfficeMeta(),
+                    subtitles = item.sourceSubtitles.map { OfficeSubtitleDto(it.url, it.language, it.name) },
+                    targetDeviceIds = targetDeviceIds,
+                )
+                val response = httpRequestRaw(
+                    method = "POST",
+                    url = "${endpoint.api}/jobs",
+                    headers = mapOf("Content-Type" to "application/json", "Accept" to "application/json"),
+                    body = json.encodeToString(OfficeCreateJobRequest.serializer(), request),
+                )
+                if (response.status !in 200..299) error("OFFICE refused it (HTTP ${response.status})")
+            }.exceptionOrNull()?.message
+            onDone(error)
+        }
     }
 
     /** The user removed an OFFICE download on this device. */

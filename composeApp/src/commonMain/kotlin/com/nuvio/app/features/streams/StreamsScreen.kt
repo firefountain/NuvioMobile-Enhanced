@@ -256,7 +256,8 @@ fun StreamsScreen(
         )
     }
 
-    val startStreamDownload: (StreamItem, Boolean) -> Unit = { stream, viaOffice ->
+    var officePickerStream by remember { mutableStateOf<StreamItem?>(null) }
+    val startStreamDownload: (StreamItem, Boolean, List<String>) -> Unit = { stream, viaOffice, officeTargets ->
 
             if (DirectDebridPlaybackResolver.shouldResolveToPlayableStream(stream)) {
                 downloadScope.launch {
@@ -283,6 +284,7 @@ fun StreamsScreen(
                                 stream = resolved.stream,
                                 episodeOverview = episodeOverview,
                                 viaOffice = viaOffice,
+                                officeTargetDeviceIds = officeTargets,
                             )
                             NuvioToastController.show(result.toastMessage())
                         }
@@ -311,9 +313,20 @@ fun StreamsScreen(
                     stream = stream,
                     episodeOverview = episodeOverview,
                     viaOffice = viaOffice,
+                    officeTargetDeviceIds = officeTargets,
                 )
                 NuvioToastController.show(result.toastMessage())
             }
+    }
+
+    officePickerStream?.let { stream ->
+        com.nuvio.app.features.downloads.OfficeDevicePickerDialog(
+            onDismiss = { officePickerStream = null },
+            onSend = { targets ->
+                officePickerStream = null
+                startStreamDownload(stream, true, targets)
+            },
+        )
     }
 
     if (showLoadingScreen) return
@@ -433,8 +446,8 @@ fun StreamsScreen(
                     NuvioToastController.show(noDirectStreamLinkText)
                 }
             },
-            onDownload = { stream -> startStreamDownload(stream, false) },
-            onDownloadViaOffice = { stream -> startStreamDownload(stream, true) },
+            onDownload = { stream -> startStreamDownload(stream, false, emptyList()) },
+            onDownloadViaOffice = { stream -> officePickerStream = stream },
             onOpen = { stream, openExternally ->
                 onStreamActionOpen(
                     stream,
