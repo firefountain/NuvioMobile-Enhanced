@@ -133,8 +133,9 @@ jobs:
       - name: Read fork version
         id: version
         run: |
-          scripts/fork/version.sh | tee -a "${GITHUB_OUTPUT}"
-          source <(scripts/fork/version.sh)
+          scripts/fork/version.sh > "${RUNNER_TEMP}/version.env"
+          cat "${RUNNER_TEMP}/version.env" | tee -a "${GITHUB_OUTPUT}"
+          eval "$(scripts/fork/version.sh)"
           if [[ "${GITHUB_EVENT_NAME}" == "push" && "${GITHUB_REF_NAME}" != "${RELEASE_TAG}" ]]; then
             echo "Tag ${GITHUB_REF_NAME} does not match the version files (${RELEASE_TAG})." >&2
             echo "Update scripts/fork/fork.env (FORK_REVISION) before tagging." >&2
@@ -146,7 +147,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          source <(scripts/fork/version.sh)
+          eval "$(scripts/fork/version.sh)"
           previous="$(gh release list --repo "${GITHUB_REPOSITORY}" --limit 20 --json tagName --jq '.[].tagName' | grep -- '-fork\.' | grep -vx "${RELEASE_TAG}" | head -n 1 || true)"
           if [[ -z "${previous}" ]]; then echo "First fork release."; exit 0; fi
           gh release download "${previous}" --repo "${GITHUB_REPOSITORY}" --pattern build-info.json --dir "${RUNNER_TEMP}/prev" || { echo "::warning::${previous} has no build-info.json"; exit 0; }
@@ -208,7 +209,7 @@ jobs:
 
       - name: Summarize
         run: |
-          source <(scripts/fork/version.sh)
+          eval "$(scripts/fork/version.sh)"
           ipa="$(ls build/fork-ipa/*.ipa)"
           {
             echo "## ${DISPLAY_VERSION}"
