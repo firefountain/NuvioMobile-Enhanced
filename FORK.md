@@ -26,6 +26,25 @@ A private family build of [luqmanfadlli/NuvioMobile-Enhanced](https://github.com
 Root-cause analysis and design: [fork-docs/DOWNLOADS.md](fork-docs/DOWNLOADS.md).
 Device test checklist: [fork-docs/DEVICE-TEST-CHECKLIST.md](fork-docs/DEVICE-TEST-CHECKLIST.md).
 
+## Offline via OFFICE (smaller downloads)
+
+OFFICE (the family's Windows PC with an RTX 3060, on ZeroTier `10.242.133.206`) runs **NuvioRelay**
+(port 8792, from the `office-control` repository). It downloads a chosen source, shrinks it to 720p HEVC
+on the GPU (an hour-long 1.2 GB episode became 243 MB in about 1.5 minutes) with text subtitles as
+`.srt`, and hands it to the phone that should have it.
+
+* **No setup on the phones.** With this app open on ZeroTier (or home Wi-Fi with the LAN rule), each profile
+  registers itself with OFFICE, installs its private OFFICE plugin (synced to the profile's other
+  devices), and shares its add-ons with OFFICE. The first Nuvio account that connects owns OFFICE.
+* **From the iPhone:** long-press a source → *Download via OFFICE*, or *Queue on OFFICE* in the season
+  picker → choose the device(s).
+* **From Android TV, desktop or web:** the OFFICE plugin adds *📥 Offline on <device> (720p)* rows to the
+  sources list; picking one plays a short confirmation clip and OFFICE does the rest. Needs the **full**
+  NuvioTV build (the Play Store build has plugins disabled) and network access to OFFICE.
+* Finished files arrive in that profile's Downloads the next time the app is open on ZeroTier/home
+  (no push notifications without a paid Apple account). OFFICE deletes files 14 days after delivery.
+* Contract between app and OFFICE: [fork-docs/OFFICE-RELAY-API.md](fork-docs/OFFICE-RELAY-API.md).
+
 ## App identity (do not change)
 
 | | |
