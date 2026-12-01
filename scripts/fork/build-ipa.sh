@@ -17,19 +17,22 @@ configuration="${IOS_CONFIGURATION:-Release}"
 output_directory="${root}/build/fork-ipa"
 mkdir -p "${output_directory}"
 
+if [[ "${NUVIO_SKIP_BUILD:-0}" != "1" ]]; then
 echo "Building ${DISPLAY_VERSION} (CFBundleShortVersionString ${APPLE_VERSION}, CFBundleVersion ${APPLE_BUILD}) as ${BUNDLE_ID}"
 IOS_CONFIGURATION="${configuration}" \
 IOS_IPA_OUTPUT_DIR="${root}/build/ios-ipa" \
 NUVIO_APP_VERSION_NAME="${DISPLAY_VERSION}" \
 NUVIO_XCODEBUILD_EXTRA_SETTINGS="MARKETING_VERSION=${APPLE_VERSION} CURRENT_PROJECT_VERSION=${APPLE_BUILD}" \
     "${root}/scripts/build-ios-ipa.sh" "${APPLE_VERSION}"
+fi
 
 slug="$(printf '%s' "${configuration}" | tr '[:upper:]' '[:lower:]')"
 built_ipa="${root}/build/ios-ipa/nuvio-${APPLE_VERSION}-enhanced-${slug}.ipa"
 suffix=""
 [[ "${configuration}" == "Release" ]] || suffix="-${slug}"
 ipa="${output_directory}/NuvioEnhanced-${RELEASE_TAG}${suffix}.ipa"
-mv "${built_ipa}" "${ipa}"
+[[ -f "${built_ipa}" ]] && mv "${built_ipa}" "${ipa}"
+[[ -f "${ipa}" ]] || { echo "No IPA found at ${ipa}" >&2; exit 1; }
 
 # ---- verify the package, not just the archive step -------------------------------------------
 check_dir="$(mktemp -d "${TMPDIR:-/tmp}/nuvio-ipa-check.XXXXXX")"
@@ -47,20 +50,22 @@ fail() { echo "IPA check failed: $*" >&2; exit 1; }
 [[ "$(pb CFBundleVersion "${plist}")" == "${APPLE_BUILD}" ]] || fail "build number mismatch"
 executable="$(pb CFBundleExecutable "${plist}")"
 [[ -x "${app}/${executable}" ]] || fail "missing executable ${executable}"
-xcrun lipo -archs "${app}/${executable}" | grep -qw arm64 || fail "executable is not arm64"
+[[ " $(xcrun lipo -archs "${app}/${executable}") " == *" arm64 "* ]] || fail "executable is not arm64"
 [[ ! -d "${app}/_CodeSignature" ]] || fail "app is unexpectedly signed"
 for key in CFBundleName MinimumOSVersion UIBackgroundModes UILaunchScreen; do
     pb "${key}" "${plist}" >/dev/null 2>&1 || fail "Info.plist lacks ${key}"
 done
 [[ -f "${app}/Assets.car" ]] || fail "compiled asset catalog missing"
-compose_resources="$(find "${app}" -path '*compose-resources*' -type f | head -n 1)"
+compose_resources="$(find "${app}" -path '*compose-resources*' -type f -print -quit)"
 [[ -n "${compose_resources}" ]] || fail "Compose resources missing"
-grep -q "downloads_fork_status_connecting" -r "${app}" 2>/dev/null || fail "fork download strings missing from resources"
+[[ -n "$(grep -rl "downloads_fork_status_connecting" "${app}" 2>/dev/null || true)" ]] || fail "fork download strings missing from resources"
 widget="${app}/PlugIns/DownloadsWidgetExtension.appex"
 [[ -d "${widget}" ]] || fail "downloads widget extension missing"
 [[ "$(pb CFBundleIdentifier "${widget}/Info.plist")" == "${BUNDLE_ID}.DownloadsWidgetExtension" ]] || fail "widget bundle id must be prefixed by the app id"
 [[ "$(pb CFBundleVersion "${widget}/Info.plist")" == "${APPLE_BUILD}" ]] || fail "widget build number differs from the app"
-strings "${app}/${executable}" | grep -q "nuvio_download_journal" || fail "executable does not contain the fork downloader"
+# Kotlin/Native keeps string literals as UTF-16, so search both encodings.
+python3 -I -c 'import sys; d = open(sys.argv[1], "rb").read(); s = "nuvio_download_journal"; sys.exit(0 if s.encode() in d or s.encode("utf-16-le") in d else 1)' \
+    "${app}/${executable}" || fail "executable does not contain the fork downloader"
 echo "IPA contents verified: ${BUNDLE_ID} ${APPLE_VERSION} (${APPLE_BUILD}), arm64, unsigned, widget OK"
 
 # ---- checksum + metadata --------------------------------------------------------------------
