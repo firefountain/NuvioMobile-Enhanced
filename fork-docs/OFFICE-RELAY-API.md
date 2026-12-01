@@ -7,13 +7,13 @@ every device signed into the profile.
 
 ## Identity and transport
 
-* Service `NuvioRelay` on OFFICE, HTTP on port **8790**, reachable on ZeroTier (`10.242.0.0/16`) and
+* Service `NuvioRelay` on OFFICE, HTTP on port **8792**, reachable on ZeroTier (`10.242.0.0/16`) and
   the home LAN only (Windows Firewall rule), never the internet.
 * One **profile token** per Nuvio profile: 32 random bytes, base64url (43 chars), created in the OFFICE
   admin page. The token *is* the credential and appears only in the URL path (`/p/{token}/…`).
   Unknown token → `404` (not 401, so tokens cannot be probed). Tokens are never logged; logs use the
   profile name.
-* Plugin URL a profile installs: `http://<office-ip>:8790/p/{token}/manifest.json`.
+* Plugin URL a profile installs: `http://<office-ip>:8792/p/{token}/manifest.json`.
 
 ## Plugin manifest — `GET /p/{token}/manifest.json`
 
@@ -29,7 +29,7 @@ A normal Nuvio plugin repository manifest plus one extra field the fork reads (u
     { "id": "office-library", "name": "OFFICE", "version": "1.0.0", "filename": "office.js",
       "supportedTypes": ["movie", "tv"], "enabled": true }
   ],
-  "nuvioRelay": { "version": 1, "api": "http://<office-ip>:8790/p/{token}/api/v1", "profile": "<profile name>" }
+  "nuvioRelay": { "version": 1, "api": "http://<office-ip>:8792/p/{token}/api/v1", "profile": "<profile name>" }
 }
 ```
 
@@ -67,7 +67,7 @@ job file on OFFICE, never logged, never returned by the API.
   "progress": 0.0, "stageProgress": 0.0, "message": "human-readable status or error",
   "meta": { …as submitted… }, "quality": "720p-hevc",
   "file": {
-    "url": "http://<office-ip>:8790/p/{token}/files/{id}/Breaking.Bad.S01E02.mp4",
+    "url": "http://<office-ip>:8792/p/{token}/files/{id}/Breaking.Bad.S01E02.mp4",
     "name": "Breaking.Bad.S01E02.mp4", "size": 412345678, "sha256": "…", "etag": "\"…\"",
     "durationSec": 2880, "width": 1280, "height": 720, "videoCodec": "hevc", "audioCodec": "aac",
     "subtitles": [ { "url": ".../files/{id}/Breaking.Bad.S01E02.en.srt", "language": "en", "name": "English" } ]
@@ -102,7 +102,7 @@ the target are remuxed instead of re-encoded. Expect ~400–600 MB per 45-minute
 ## v1.1 — automatic setup and choosing the device (supersedes manual token creation)
 
 Nobody copies plugin URLs. OFFICE's address is built into the fork app
-(`http://10.242.133.206:8790`, ZeroTier) and the app sets everything up itself.
+(`http://10.242.133.206:8792`, ZeroTier) and the app sets everything up itself.
 
 ### Provision — `POST /provision` (no token; reachable only from ZeroTier/LAN by firewall)
 ```json

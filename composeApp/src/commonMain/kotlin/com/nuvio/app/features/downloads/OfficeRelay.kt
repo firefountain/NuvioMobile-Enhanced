@@ -65,7 +65,7 @@ val DownloadItem.isAwaitingOffice: Boolean
 // ---------------------------------------------------------------------- wire format (contract v1)
 
 /** OFFICE on the family ZeroTier network. Fork-private build, so the address is built in. */
-internal const val OFFICE_BASE_URL = "http://10.242.133.206:8790"
+internal const val OFFICE_BASE_URL = "http://10.242.133.206:8792"
 
 @Serializable
 internal data class OfficeProvisionRequest(
