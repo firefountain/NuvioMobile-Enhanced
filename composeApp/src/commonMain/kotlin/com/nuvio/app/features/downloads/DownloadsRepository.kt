@@ -79,6 +79,9 @@ object DownloadsRepository {
 
     fun onProfileChanged() {
         loadFromDisk()
+        // Fork (firefountain): selecting a profile at launch loads downloads before ensureLoaded()
+        // runs, which then returned early and never started the network/foreground observers.
+        observeInputs()
     }
 
     fun markCompletedSeen() {
