@@ -1,7 +1,10 @@
 package com.nuvio.app.features.downloads
 
 import com.nuvio.app.core.logging.InAppLogger
+import kotlinx.cinterop.ByteVar
 import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.cinterop.get
+import kotlinx.cinterop.reinterpret
 import kotlinx.coroutines.runBlocking
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.downloads_error_finalize_file_failed
@@ -14,7 +17,6 @@ import platform.Foundation.NSMutableURLRequest
 import platform.Foundation.NSNotificationCenter
 import platform.Foundation.NSNumber
 import platform.Foundation.NSOperationQueue
-import platform.Foundation.NSPropertyListSerialization
 import platform.Foundation.NSURL
 import platform.Foundation.NSURLErrorBackgroundTaskCancelledReasonKey
 import platform.Foundation.NSURLErrorDomain
@@ -953,12 +955,19 @@ internal fun buildDownloadRequest(request: DownloadPlatformRequest, rangeStart: 
     return nativeRequest
 }
 
-/** Sanity-checks resume data before handing it to URLSession (corrupt data must never crash the app). */
+/**
+ * Sanity-checks resume data before handing it to URLSession (corrupt data must never reach it).
+ * URLSession resume data is a property list (binary, or XML on old systems), so the file must start
+ * with that header. Parsing it is deliberately avoided: the format is private to the system and
+ * full parsing proved unreliable from Kotlin/Native, which made valid progress look corrupt.
+ */
 @OptIn(ExperimentalForeignApi::class)
 internal fun isPlausibleResumeData(data: NSData): Boolean {
-    if (data.length == 0uL) return false
-    val plist = NSPropertyListSerialization.propertyListWithData(data, options = 0uL, format = null, error = null)
-    return plist is Map<*, *>
+    val length = data.length.toInt()
+    if (length < 16) return false
+    val bytes = data.bytes?.reinterpret<ByteVar>() ?: return false
+    val header = ByteArray(8) { bytes[it] }.decodeToString()
+    return header == "bplist00" || header.startsWith("<?xml")
 }
 
 internal fun formatBytesPlain(bytes: Long): String {

@@ -9,8 +9,6 @@ import kotlinx.cinterop.usePinned
 import platform.Foundation.NSData
 import platform.Foundation.NSFileManager
 import platform.Foundation.NSHomeDirectory
-import platform.Foundation.NSPropertyListBinaryFormat_v1_0
-import platform.Foundation.NSPropertyListSerialization
 import platform.Foundation.create
 import platform.Foundation.dataWithContentsOfFile
 import platform.Foundation.writeToFile
@@ -92,12 +90,8 @@ class IosDownloadFilesTest {
         assertNull(peekResumeData(fileName), "random bytes must never reach URLSession")
         assertNull(peekResumeData(fileName))
 
-        val plist = NSPropertyListSerialization.dataWithPropertyList(
-            mapOf("NSURLSessionResumeBytesReceived" to 500, "NSURLSessionDownloadURL" to "https://example.test/x"),
-            NSPropertyListBinaryFormat_v1_0,
-            0uL,
-            null,
-        )!!
+        // Shaped like real URLSession resume data (a binary property list).
+        val plist = ("bplist00" + "x".repeat(120)).encodeToByteArray().toNSData()
         writeResumeData(fileName, plist, cellular = false)
         assertNotNull(peekResumeData(fileName))
         assertNotNull(peekResumeData(fileName), "peeking must not delete resume data")
