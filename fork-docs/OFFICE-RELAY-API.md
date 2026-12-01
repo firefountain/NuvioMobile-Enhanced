@@ -96,3 +96,35 @@ MP4, `+faststart`, HEVC Main tagged `hvc1` (required for Apple players), max 128
 ~1.2 Mbit/s target (constant-quality capped at 2.5 Mbit/s), AAC stereo 128 kbit/s from the default audio
 track, text subtitles extracted to `.srt` sidecars (image subtitles skipped). Sources already at or below
 the target are remuxed instead of re-encoded. Expect ~400–600 MB per 45-minute episode.
+
+---
+
+## v1.1 — automatic setup and choosing the device (supersedes manual token creation)
+
+Nobody copies plugin URLs. OFFICE's address is built into the fork app
+(`http://10.242.133.206:8790`, ZeroTier) and the app sets everything up itself.
+
+### Provision — `POST /provision` (no token; reachable only from ZeroTier/LAN by firewall)
+```json
+{ "accountId": "<Nuvio account user id>", "profileIndex": 2, "profileName": "Ana",
+  "deviceId": "<app installation id>", "deviceName": "Ana's iPhone", "platform": "ios" }
+```
+→ `200 { "token": "…", "pluginUrl": "http://…/p/{token}/manifest.json", "api": "http://…/p/{token}/api/v1", "profileName": "Ana" }`
+
+* The **first** `accountId` that provisions becomes OFFICE's owner (persisted). Any other account → `403`.
+  The owner can be reset from the dashboard.
+* `(accountId, profileIndex)` always maps to the **same** token (stable across devices and reinstalls);
+  `profileName` updates the stored name.
+* Registers/updates the device (`deviceId` → name, platform, profile, lastSeen).
+* The app then adds `pluginUrl` to that profile's plugins, so it syncs to the profile's other devices.
+* Rate-limited; inputs length-limited; never logs ids beyond profile name and device name.
+
+### Devices — `GET {api}/devices`
+`{ "devices": [ { "id": "…", "name": "Ana's iPhone", "platform": "ios", "lastSeen": 0 } ] }` — this profile's devices.
+
+### Jobs
+* Create accepts optional `"targetDeviceIds": ["…"]`; absent/empty = every device of the profile.
+  The job object echoes `targetDeviceIds`.
+* `GET {api}/jobs?deviceId=…` returns only jobs for that device (targeted to it, or untargeted).
+* `meta` is pass-through only (so the file shows with its title/artwork on the phone); OFFICE needs only
+  `source` to work. No TMDB id is required.
