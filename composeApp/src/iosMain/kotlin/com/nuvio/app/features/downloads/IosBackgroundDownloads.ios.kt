@@ -41,7 +41,7 @@ import platform.darwin.dispatch_time
 
 // Fork (firefountain): background URLSession coordinator.
 //
-// What changed compared with upstream, and why (see docs/fork/DOWNLOADS.md):
+// What changed compared with upstream, and why (see fork-docs/DOWNLOADS.md):
 //  * Every transfer gets a journal record before its task starts, so a file that finishes while the
 //    app is not running is finalised from the journal instead of being deleted.
 //  * At launch the session is recreated immediately and its tasks are enumerated before anything

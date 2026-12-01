@@ -83,7 +83,7 @@ SideStore/AltStore users can add this source to get updates on the phone: `https
 - Downloads started while the app is in the background are scheduled by iOS at its discretion (it may wait for Wi-Fi/charging).
 - Servers without Range/ETag support cannot resume; those downloads restart from the beginning and say so.
 - Trakt/SIMKL/MDBList sign-in needs API keys supplied through the `NUVIO_LOCAL_PROPERTIES_BASE64` secret; without it those integrations are unavailable in this build.
-- Physical-device behaviour must be verified with the checklist in `docs/fork/DEVICE-TEST-CHECKLIST.md`.
+- Physical-device behaviour must be verified with the checklist in `fork-docs/DEVICE-TEST-CHECKLIST.md`.
 """
     with open(args.notes_out, "w") as handle:
         handle.write(notes)
