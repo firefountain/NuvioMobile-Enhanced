@@ -141,6 +141,11 @@ class SmartDownloadsTest {
             episode = 2,
             title = "OVA 2",
             hasAired = true,
+            thumbnail = null,
+            overview = null,
+            released = null,
+            isWatched = false,
+            unairedMessage = null,
         )
         val shuffledEarlier = NextEpisodeInfo(
             videoId = "tt123:1:1",
@@ -148,6 +153,11 @@ class SmartDownloadsTest {
             episode = 1,
             title = "Ep 1",
             hasAired = true,
+            thumbnail = null,
+            overview = null,
+            released = null,
+            isWatched = false,
+            unairedMessage = null,
         )
         val unaired = NextEpisodeInfo(
             videoId = "tt123:1:4",
@@ -155,6 +165,11 @@ class SmartDownloadsTest {
             episode = 4,
             title = "Ep 4",
             hasAired = false,
+            thumbnail = null,
+            overview = null,
+            released = null,
+            isWatched = false,
+            unairedMessage = null,
         )
         val validNext = NextEpisodeInfo(
             videoId = "tt123:1:4",
@@ -162,6 +177,11 @@ class SmartDownloadsTest {
             episode = 4,
             title = "Ep 4",
             hasAired = true,
+            thumbnail = null,
+            overview = null,
+            released = null,
+            isWatched = false,
+            unairedMessage = null,
         )
 
         assertNull(filterSmartFallbackNextEpisode(special, currentSeason = 0, currentEpisode = 1))
