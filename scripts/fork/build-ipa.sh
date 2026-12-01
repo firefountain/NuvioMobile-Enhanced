@@ -14,6 +14,21 @@ while IFS='=' read -r key value; do
 done < <(scripts/fork/version.sh)
 
 configuration="${IOS_CONFIGURATION:-Release}"
+
+# The official Nuvio server address and its publishable (public "anon") key are not in the source;
+# upstream injects them from a private local.properties. Nuvio publishes both at its discovery
+# endpoint, so read them from there unless they are already provided (env or local.properties).
+if [[ -z "${NUVIO_SUPABASE_URL:-}" ]] && ! grep -qs '^NUVIO_SUPABASE_URL=.' local.properties; then
+    discovery="$(curl -fsS --max-time 20 https://api.nuvio.tv/.well-known/nuvio)" \
+        || { echo "Could not read https://api.nuvio.tv/.well-known/nuvio; sign-in would not work." >&2; exit 1; }
+    while IFS='=' read -r key value; do export "${key}=${value}"; done < <(python3 -I -c '
+import json, sys
+d = json.loads(sys.stdin.read())
+assert d.get("service") == "nuvio" and d.get("backend_url", "").startswith("https://") and d.get("publishable_key")
+print("NUVIO_SUPABASE_URL=" + d["backend_url"].rstrip("/"))
+print("NUVIO_SUPABASE_ANON_KEY=" + d["publishable_key"])' <<< "${discovery}")
+    echo "Using the official Nuvio server ${NUVIO_SUPABASE_URL} (publishable key from its discovery document)"
+fi
 output_directory="${root}/build/fork-ipa"
 mkdir -p "${output_directory}"
 
@@ -66,6 +81,9 @@ widget="${app}/PlugIns/DownloadsWidgetExtension.appex"
 # Kotlin/Native keeps string literals as UTF-16, so search both encodings.
 python3 -I -c 'import sys; d = open(sys.argv[1], "rb").read(); s = "nuvio_download_journal"; sys.exit(0 if s.encode() in d or s.encode("utf-16-le") in d else 1)' \
     "${app}/${executable}" || fail "executable does not contain the fork downloader"
+server_key="${NUVIO_SUPABASE_ANON_KEY:-$(sed -n 's/^NUVIO_SUPABASE_ANON_KEY=//p' local.properties 2>/dev/null | head -n 1)}"
+python3 -I -c 'import sys; d = open(sys.argv[1], "rb").read(); s = sys.argv[2]; sys.exit(0 if s and (s.encode() in d or s.encode("utf-16-le") in d) else 1)' \
+    "${app}/${executable}" "${server_key}" || fail "Nuvio server key missing from the app: sign-in would not work"
 echo "IPA contents verified: ${BUNDLE_ID} ${APPLE_VERSION} (${APPLE_BUILD}), arm64, unsigned, widget OK"
 
 # ---- checksum + metadata --------------------------------------------------------------------
