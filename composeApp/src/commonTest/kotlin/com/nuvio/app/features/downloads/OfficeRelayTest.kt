@@ -45,7 +45,7 @@ class OfficeRelayTest {
     }
 
     @Test fun manifestRelayFieldParses() {
-        val manifest = """{"name":"OFFICE","version":"1","scrapers":[],"nuvioRelay":{"version":1,"api":"http://10.242.0.5:8790/p/t/api/v1","profile":"Ana"}}"""
+        val manifest = """{"name":"OFFICE","version":"1","scrapers":[],"nuvioRelay":{"version":1,"api":"http://10.242.0.5:8792/p/t/api/v1","profile":"Ana"}}"""
         val relay = OfficeRelay.json.parseToJsonElement(manifest)
         val field = OfficeRelay.json.decodeFromJsonElement(
             OfficeRelayManifestField.serializer(),
