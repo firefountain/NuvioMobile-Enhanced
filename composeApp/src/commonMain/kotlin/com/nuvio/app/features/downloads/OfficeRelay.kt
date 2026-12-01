@@ -194,6 +194,7 @@ object OfficeRelay {
     fun start() {
         if (started) return
         started = true
+        InAppLogger.info(TAG, "OFFICE relay client started (fork build with OFFICE support)")
         PluginRepository.uiState
             .map { state -> state.repositories.map { it.manifestUrl }.sorted() }
             .distinctUntilChanged()
@@ -201,6 +202,12 @@ object OfficeRelay {
             .launchIn(scope)
         AppForegroundMonitor.events()
             .onEach { visibility -> if (visibility == AppVisibility.Foreground) syncSoon() }
+            .launchIn(scope)
+        // Set up as soon as a profile is active (the app can start before profiles are loaded).
+        ProfileRepository.state
+            .map { state -> state.activeProfile?.let { it.profileIndex to it.userId } }
+            .distinctUntilChanged()
+            .onEach { if (it != null) { discoveredAtMs = 0L; syncSoon() } }
             .launchIn(scope)
         // The profile's add-ons let OFFICE find sources itself when a TV or computer sends a title.
         com.nuvio.app.features.addons.AddonRepository.uiState
@@ -249,11 +256,24 @@ object OfficeRelay {
         if (!force && profileId == discoveredForProfile && now - discoveredAtMs < DISCOVERY_TTL_MS && _endpoint.value != null) {
             return _endpoint.value
         }
-        val profile = ProfileRepository.state.value.activeProfile ?: return null
-        if (profile.userId.isBlank()) return null
+        val profile = ProfileRepository.state.value.activeProfile ?: run {
+            InAppLogger.info(TAG, "OFFICE setup waiting: no active profile yet")
+            return null
+        }
+        // Stored profiles can lack user_id; the signed-in session always has the account id.
+        val accountId = profile.userId.ifBlank {
+            com.nuvio.app.core.auth.AuthRepository.state.value.let { state ->
+                (state as? com.nuvio.app.core.auth.AuthState.Authenticated)?.userId.orEmpty()
+            }
+        }
+        if (accountId.isBlank()) {
+            InAppLogger.info(TAG, "OFFICE setup waiting: not signed in to a Nuvio account")
+            return null
+        }
+        InAppLogger.info(TAG, "OFFICE setup: registering profile ${profile.name.ifBlank { "#${profile.profileIndex}" }} with $OFFICE_BASE_URL")
         val device = com.nuvio.app.core.auth.currentDeviceClientMetadata()
         val request = OfficeProvisionRequest(
-            accountId = profile.userId,
+            accountId = accountId,
             profileIndex = profile.profileIndex,
             profileName = profile.name,
             deviceId = SyncClientIdentity.currentClientId(),
@@ -333,7 +353,7 @@ object OfficeRelay {
                 _lastError.value = null
             }.onFailure { error ->
                 // Usually: not on home Wi-Fi / ZeroTier. Not an error for the downloads themselves.
-                InAppLogger.info(TAG, "OFFICE sync skipped: ${error.message}")
+                InAppLogger.warn(TAG, "OFFICE sync failed: ${error.message ?: error::class.simpleName}")
                 _lastError.value = error.message
                 markUnreachable("Waiting for OFFICE (home Wi-Fi or ZeroTier)")
             }
