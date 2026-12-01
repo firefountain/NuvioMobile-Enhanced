@@ -116,6 +116,7 @@ import com.nuvio.app.features.details.components.isEpisodeWatchedForNavigator
 import com.nuvio.app.features.downloads.DownloadsSettingsRepository
 import com.nuvio.app.features.downloads.BatchQueueResult
 import com.nuvio.app.features.downloads.BatchDownloadCoordinator
+import com.nuvio.app.features.downloads.OfficeRelay
 import com.nuvio.app.features.details.components.DetailActions
 import com.nuvio.app.features.details.components.CommentDetailSheet
 import com.nuvio.app.features.details.components.DetailAdditionalInfoSection
@@ -1675,6 +1676,7 @@ fun MetaDetailsScreen(
                         }
 
                         val activeBatchPlan by BatchDownloadCoordinator.activePlan.collectAsStateWithLifecycle()
+                        val officeEndpoint by OfficeRelay.endpoint.collectAsStateWithLifecycle()
                         activeBatchPlan?.let { plan ->
                             BatchDownloadDialog(
                                 plan = plan,
@@ -1690,6 +1692,17 @@ fun MetaDetailsScreen(
                                         BatchQueueResult.NothingToQueue -> Res.string.season_download_no_source_found
                                     }
                                     detailsScope.launch { NuvioToastController.show(getString(message)) }
+                                },
+                                onConfirmViaOffice = if (officeEndpoint != null) {
+                                    {
+                                        val message = when (BatchDownloadCoordinator.queuePlan(viaOffice = true)) {
+                                            BatchQueueResult.Queued -> Res.string.downloads_fork_sent_to_office
+                                            BatchQueueResult.NothingToQueue -> Res.string.season_download_no_source_found
+                                        }
+                                        detailsScope.launch { NuvioToastController.show(getString(message)) }
+                                    }
+                                } else {
+                                    null
                                 },
                             )
                         }

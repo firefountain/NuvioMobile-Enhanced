@@ -1,0 +1,373 @@
+package com.nuvio.app.features.downloads
+
+import com.nuvio.app.core.logging.InAppLogger
+import com.nuvio.app.core.storage.ProfileScopedKey
+import com.nuvio.app.core.sync.AppForegroundMonitor
+import com.nuvio.app.core.sync.AppVisibility
+import com.nuvio.app.core.sync.SyncClientIdentity
+import com.nuvio.app.features.addons.httpRequestRaw
+import com.nuvio.app.features.plugins.PluginRepository
+import com.nuvio.app.features.profiles.ProfileRepository
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
+
+// Fork (firefountain): "Download via OFFICE". OFFICE (a home PC with a GPU, on ZeroTier/LAN)
+// downloads the chosen source, shrinks it to 720p HEVC and serves it back. Contract:
+// fork-docs/OFFICE-RELAY-API.md. Each Nuvio profile installs its own OFFICE plugin URL (which
+// carries the profile's token), so every device on a profile sees that profile's OFFICE downloads
+// and nothing else.
+
+/** Per-download link to an OFFICE job. Present only for downloads that go through OFFICE. */
+@Serializable
+data class OfficeLink(
+    val clientJobId: String,
+    val jobId: String? = null,
+    /** submitting | queued | downloading | transcoding | ready | failed | cancelled */
+    val state: String = OfficeJobState.SUBMITTING,
+    val progress: Float = 0f,
+    val message: String? = null,
+    val delivered: Boolean = false,
+)
+
+object OfficeJobState {
+    const val SUBMITTING = "submitting"
+    const val QUEUED = "queued"
+    const val DOWNLOADING = "downloading"
+    const val TRANSCODING = "transcoding"
+    const val READY = "ready"
+    const val FAILED = "failed"
+    const val CANCELLED = "cancelled"
+}
+
+/** True while OFFICE still has to produce the file; such downloads are never started locally. */
+val DownloadItem.isAwaitingOffice: Boolean
+    get() = office != null && office.state != OfficeJobState.READY
+
+// ---------------------------------------------------------------------- wire format (contract v1)
+
+@Serializable
+internal data class OfficeRelayManifestField(val version: Int = 1, val api: String, val profile: String? = null)
+
+@Serializable
+internal data class OfficeSourceDto(val url: String, val headers: Map<String, String> = emptyMap())
+
+@Serializable
+internal data class OfficeMetaDto(
+    val type: String,
+    val parentMetaId: String,
+    val videoId: String,
+    val title: String,
+    val season: Int? = null,
+    val episode: Int? = null,
+    val episodeTitle: String? = null,
+    val poster: String? = null,
+    val background: String? = null,
+    val logo: String? = null,
+    val episodeThumbnail: String? = null,
+)
+
+@Serializable
+internal data class OfficeSubtitleDto(val url: String, val language: String? = null, val name: String? = null)
+
+@Serializable
+internal data class OfficeCreateJobRequest(
+    val clientJobId: String,
+    val source: OfficeSourceDto,
+    val meta: OfficeMetaDto,
+    val quality: String = "720p-hevc",
+    val subtitles: List<OfficeSubtitleDto> = emptyList(),
+)
+
+@Serializable
+internal data class OfficeFileDto(
+    val url: String,
+    val name: String,
+    val size: Long? = null,
+    val sha256: String? = null,
+    val subtitles: List<OfficeSubtitleDto> = emptyList(),
+)
+
+@Serializable
+internal data class OfficeJobDto(
+    val id: String,
+    val clientJobId: String? = null,
+    val createdAt: Long = 0L,
+    val updatedAt: Long = 0L,
+    val state: String,
+    val progress: Double = 0.0,
+    val message: String? = null,
+    val meta: OfficeMetaDto,
+    val file: OfficeFileDto? = null,
+    val deliveredTo: List<String> = emptyList(),
+)
+
+@Serializable
+internal data class OfficeJobsResponse(val jobs: List<OfficeJobDto> = emptyList(), val serverTime: Long = 0L)
+
+/** OFFICE as configured for the active profile. */
+data class OfficeEndpoint(val api: String, val profileName: String?)
+
+@Serializable
+private data class OfficeLocalState(
+    val lastSyncServerTime: Long = 0L,
+    /** Jobs the user removed on this device; they are not brought back by the next sync. */
+    val dismissedJobIds: List<String> = emptyList(),
+    /** Remote cancellations that could not be sent yet (OFFICE unreachable). */
+    val pendingCancels: List<String> = emptyList(),
+)
+
+object OfficeRelay {
+    private const val TAG = "Downloads/OFFICE"
+    private const val RECEIVE_KEY = "office_receive_on_device"
+    private const val STATE_KEY = "office_relay_state"
+    private const val ACTIVE_SYNC_INTERVAL_MS = 20_000L
+    private const val IDLE_SYNC_INTERVAL_MS = 5 * 60_000L
+    private const val DISCOVERY_TTL_MS = 60 * 60_000L
+
+    internal val json = Json { ignoreUnknownKeys = true; encodeDefaults = true; explicitNulls = false }
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val syncMutex = Mutex()
+    private var started = false
+    private var loopJob: Job? = null
+
+    private val _endpoint = MutableStateFlow<OfficeEndpoint?>(null)
+    /** Non-null when the active profile has an OFFICE plugin installed and it answered. */
+    val endpoint: StateFlow<OfficeEndpoint?> = _endpoint.asStateFlow()
+    private var discoveredAtMs = 0L
+    private var discoveredForProfile = -1
+
+    private val _lastError = MutableStateFlow<String?>(null)
+    val lastError: StateFlow<String?> = _lastError.asStateFlow()
+
+    fun start() {
+        if (started) return
+        started = true
+        PluginRepository.uiState
+            .map { state -> state.repositories.map { it.manifestUrl }.sorted() }
+            .distinctUntilChanged()
+            .onEach { discoveredAtMs = 0L; syncSoon() }
+            .launchIn(scope)
+        AppForegroundMonitor.events()
+            .onEach { visibility -> if (visibility == AppVisibility.Foreground) syncSoon() }
+            .launchIn(scope)
+        loopJob = scope.launch {
+            while (true) {
+                syncNow()
+                val pending = DownloadsRepository.uiState.value.items.any { it.isAwaitingOffice }
+                delay(if (pending) ACTIVE_SYNC_INTERVAL_MS else IDLE_SYNC_INTERVAL_MS)
+            }
+        }
+    }
+
+    fun syncSoon() {
+        if (!started) return
+        scope.launch { syncNow() }
+    }
+
+    fun onProfileChanged() {
+        _endpoint.value = null
+        discoveredAtMs = 0L
+        syncSoon()
+    }
+
+    /** Whether finished OFFICE downloads of this profile are collected on this device. */
+    fun receivesOnThisDevice(): Boolean =
+        DownloadsSettingsStorage.loadString(ProfileScopedKey.of(RECEIVE_KEY)) != "false"
+
+    fun setReceivesOnThisDevice(enabled: Boolean) {
+        DownloadsSettingsStorage.saveString(ProfileScopedKey.of(RECEIVE_KEY), enabled.toString())
+        if (enabled) syncSoon()
+    }
+
+    // ------------------------------------------------------------------ discovery
+
+    private suspend fun discover(force: Boolean = false): OfficeEndpoint? {
+        val profile = ProfileRepository.activeProfileId
+        val now = DownloadsClock.nowEpochMs()
+        if (!force && profile == discoveredForProfile && now - discoveredAtMs < DISCOVERY_TTL_MS) return _endpoint.value
+        discoveredForProfile = profile
+        discoveredAtMs = now
+        val found = PluginRepository.uiState.value.repositories.firstNotNullOfOrNull { repository ->
+            runCatching {
+                val response = httpRequestRaw("GET", repository.manifestUrl, mapOf("Accept" to "application/json"), "")
+                if (response.status !in 200..299) return@runCatching null
+                val relay = json.parseToJsonElement(response.body).jsonObject["nuvioRelay"] as? JsonObject
+                    ?: return@runCatching null
+                val field = json.decodeFromJsonElement(OfficeRelayManifestField.serializer(), relay)
+                OfficeEndpoint(field.api.trimEnd('/'), field.profile)
+            }.getOrNull()
+        }
+        if (ProfileRepository.activeProfileId == profile) _endpoint.value = found
+        if (found != null) InAppLogger.info(TAG, "OFFICE found for profile ${found.profileName ?: profile}")
+        return found
+    }
+
+    // ------------------------------------------------------------------ sync
+
+    suspend fun syncNow() {
+        syncMutex.withLock {
+            val profile = ProfileRepository.activeProfileId
+            val endpoint = discover() ?: run {
+                markUnreachable("OFFICE plugin is not installed for this profile, or OFFICE is not reachable")
+                return
+            }
+            runCatching {
+                retryPendingCancels(endpoint)
+                submitPending(endpoint)
+                pullJobs(endpoint, profile)
+                reportDeliveries(endpoint)
+                _lastError.value = null
+            }.onFailure { error ->
+                // Usually: not on home Wi-Fi / ZeroTier. Not an error for the downloads themselves.
+                InAppLogger.info(TAG, "OFFICE sync skipped: ${error.message}")
+                _lastError.value = error.message
+                markUnreachable("Waiting for OFFICE (home Wi-Fi or ZeroTier)")
+            }
+        }
+    }
+
+    private fun markUnreachable(message: String) {
+        DownloadsRepository.updateOfficeItems { item ->
+            val link = item.office ?: return@updateOfficeItems item
+            if (link.state == OfficeJobState.SUBMITTING && link.message != message) {
+                item.copy(office = link.copy(message = message))
+            } else {
+                item
+            }
+        }
+    }
+
+    private suspend fun submitPending(endpoint: OfficeEndpoint) {
+        val pending = DownloadsRepository.uiState.value.items.filter {
+            it.office?.jobId == null && it.office?.state == OfficeJobState.SUBMITTING && it.status != DownloadStatus.Paused
+        }
+        for (item in pending) {
+            val link = item.office ?: continue
+            val request = OfficeCreateJobRequest(
+                clientJobId = link.clientJobId,
+                source = OfficeSourceDto(item.sourceUrl, item.sourceHeaders),
+                meta = item.toOfficeMeta(),
+                subtitles = item.sourceSubtitles.map { OfficeSubtitleDto(it.url, it.language, it.name) },
+            )
+            val response = httpRequestRaw(
+                method = "POST",
+                url = "${endpoint.api}/jobs",
+                headers = mapOf("Content-Type" to "application/json", "Accept" to "application/json"),
+                body = json.encodeToString(OfficeCreateJobRequest.serializer(), request),
+            )
+            if (response.status !in 200..299) {
+                val message = "OFFICE refused the download (HTTP ${response.status})"
+                InAppLogger.warn(TAG, "${item.id}: $message")
+                DownloadsRepository.applyOfficeFailure(item.id, message)
+                continue
+            }
+            val job = json.decodeFromString(OfficeJobDto.serializer(), response.body)
+            InAppLogger.info(TAG, "${item.id}: sent to OFFICE as ${job.id}")
+            DownloadsRepository.applyOfficeJob(job, endpoint, createIfMissing = false)
+        }
+    }
+
+    private suspend fun pullJobs(endpoint: OfficeEndpoint, profile: Int) {
+        val state = loadState()
+        val response = httpRequestRaw("GET", "${endpoint.api}/jobs", mapOf("Accept" to "application/json"), "")
+        if (response.status !in 200..299) error("OFFICE answered HTTP ${response.status}")
+        val jobs = json.decodeFromString(OfficeJobsResponse.serializer(), response.body)
+        if (ProfileRepository.activeProfileId != profile) return
+        val receive = receivesOnThisDevice()
+        jobs.jobs.forEach { job ->
+            if (job.id in state.dismissedJobIds) return@forEach
+            DownloadsRepository.applyOfficeJob(job, endpoint, createIfMissing = receive)
+        }
+        saveState(state.copy(lastSyncServerTime = jobs.serverTime))
+    }
+
+    private suspend fun reportDeliveries(endpoint: OfficeEndpoint) {
+        val deviceId = SyncClientIdentity.currentClientId()
+        DownloadsRepository.uiState.value.items
+            .filter { it.status == DownloadStatus.Completed && it.office?.jobId != null && it.office?.delivered == false }
+            .forEach { item ->
+                val jobId = item.office?.jobId ?: return@forEach
+                val response = httpRequestRaw(
+                    method = "POST",
+                    url = "${endpoint.api}/jobs/$jobId/delivered",
+                    headers = mapOf("Content-Type" to "application/json"),
+                    body = """{"deviceId":"${deviceId.replace("\"", "")}"}""",
+                )
+                if (response.status in 200..299) DownloadsRepository.markOfficeDelivered(item.id)
+            }
+    }
+
+    /** The user removed an OFFICE download on this device. */
+    fun onItemRemoved(item: DownloadItem) {
+        val jobId = item.office?.jobId ?: return
+        val state = loadState()
+        // Not finished here yet: the profile no longer wants it, so stop OFFICE's work.
+        val cancelRemote = item.status != DownloadStatus.Completed
+        saveState(
+            state.copy(
+                dismissedJobIds = (state.dismissedJobIds + jobId).takeLast(500),
+                pendingCancels = if (cancelRemote) (state.pendingCancels + jobId).distinct() else state.pendingCancels,
+            ),
+        )
+        if (cancelRemote) syncSoon()
+    }
+
+    private suspend fun retryPendingCancels(endpoint: OfficeEndpoint) {
+        val state = loadState()
+        if (state.pendingCancels.isEmpty()) return
+        val remaining = state.pendingCancels.filterNot { jobId ->
+            val status = httpRequestRaw("DELETE", "${endpoint.api}/jobs/$jobId", emptyMap(), "").status
+            status in 200..299 || status == 404
+        }
+        saveState(state.copy(pendingCancels = remaining))
+    }
+
+    private fun loadState(): OfficeLocalState =
+        DownloadsSettingsStorage.loadString(ProfileScopedKey.of(STATE_KEY))
+            ?.let { runCatching { json.decodeFromString(OfficeLocalState.serializer(), it) }.getOrNull() }
+            ?: OfficeLocalState()
+
+    private fun saveState(state: OfficeLocalState) {
+        DownloadsSettingsStorage.saveString(ProfileScopedKey.of(STATE_KEY), json.encodeToString(OfficeLocalState.serializer(), state))
+    }
+}
+
+internal fun DownloadItem.toOfficeMeta() = OfficeMetaDto(
+    type = contentType,
+    parentMetaId = parentMetaId,
+    videoId = videoId,
+    title = title,
+    season = seasonNumber,
+    episode = episodeNumber,
+    episodeTitle = episodeTitle,
+    poster = poster,
+    background = background,
+    logo = logo,
+    episodeThumbnail = episodeThumbnail,
+)
+
+/** Maps an OFFICE job onto the local link; pure so it can be unit tested. */
+internal fun OfficeLink.mergedWith(job: OfficeJobDto): OfficeLink = copy(
+    jobId = job.id,
+    state = job.state,
+    progress = job.progress.toFloat().coerceIn(0f, 1f),
+    message = job.message,
+)

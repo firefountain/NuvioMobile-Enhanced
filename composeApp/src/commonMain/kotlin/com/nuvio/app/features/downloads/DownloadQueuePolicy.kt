@@ -21,7 +21,7 @@ internal data class DownloadQueuePolicy(
     fun nextToStart(items: List<DownloadItem>): DownloadItem? {
         val downloading = items.filter { it.status == DownloadStatus.Downloading }
         return items
-            .filter { it.status == DownloadStatus.Queued }
+            .filter { it.status == DownloadStatus.Queued && !it.isAwaitingOffice }
             .sortedWith(queueOrder)
             .firstOrNull { canStart(it.showKey, downloading) }
     }

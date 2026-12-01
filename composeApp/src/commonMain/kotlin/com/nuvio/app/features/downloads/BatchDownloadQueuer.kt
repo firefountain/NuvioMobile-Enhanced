@@ -38,7 +38,7 @@ internal object BatchDownloadQueuer {
     /** Parent of every running queue job; replaced when queued work must stop. */
     private var queueJob = SupervisorJob()
 
-    fun queue(meta: MetaDetails, items: List<BatchQueueItem>) {
+    fun queue(meta: MetaDetails, items: List<BatchQueueItem>, viaOffice: Boolean = false) {
         val startingProfileId = ProfileRepository.activeProfileId
         scope.launch(queueJob + Dispatchers.Default) {
             var failedCount = 0
@@ -62,7 +62,7 @@ internal object BatchDownloadQueuer {
 
                 val didEnqueue = withContext(Dispatchers.Main) {
                     if (ProfileRepository.activeProfileId != startingProfileId) return@withContext false
-                    if (!enqueue(meta, item.episode, target, streamToEnqueue)) failedCount++
+                    if (!enqueue(meta, item.episode, target, streamToEnqueue, viaOffice)) failedCount++
                     true
                 }
                 if (!didEnqueue) break
@@ -84,7 +84,7 @@ internal object BatchDownloadQueuer {
         queueJob = SupervisorJob()
     }
 
-    private fun enqueue(meta: MetaDetails, episode: MetaVideo, target: BatchEpisodeTarget, stream: StreamItem): Boolean {
+    private fun enqueue(meta: MetaDetails, episode: MetaVideo, target: BatchEpisodeTarget, stream: StreamItem, viaOffice: Boolean): Boolean {
         val episodeDetails = episode.takeUnless { target.isSingleTitle }
         val result = DownloadsRepository.enqueueFromStream(
             contentType = meta.type,
@@ -101,6 +101,7 @@ internal object BatchDownloadQueuer {
             episodeThumbnail = episodeDetails?.thumbnail,
             stream = stream,
             showMeta = meta,
+            viaOffice = viaOffice,
         )
         val succeeded = result.isSuccess
         if (!succeeded) InAppLogger.warn("Downloads/Batch", "Enqueue returned ${result.name} for S${target.season}E${target.episode}")

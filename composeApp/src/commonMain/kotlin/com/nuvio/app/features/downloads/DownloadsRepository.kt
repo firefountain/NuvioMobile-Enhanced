@@ -6,6 +6,8 @@ import com.nuvio.app.core.sync.AppVisibility
 import com.nuvio.app.features.player.SubtitleRequestExtras
 import com.nuvio.app.features.player.addonSubtitleRequests
 import com.nuvio.app.features.streams.StreamItem
+import com.nuvio.app.features.streams.StreamSubtitle
+import com.nuvio.app.core.logging.InAppLogger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -51,6 +53,7 @@ object DownloadsRepository {
     private fun observeInputs() {
         if (isObservingInputs) return
         isObservingInputs = true
+        OfficeRelay.start()
         var lastAllowMobile: Boolean? = null
         combine(DownloadsSettingsRepository.concurrencyLimits, DownloadsSettingsRepository.allowMobileDataDownloads, DownloadNetworkGuard.transportState) { limits, allowMobile, _ ->
             Triple(limits, allowMobile, isDownloadNetworkAllowed())
@@ -79,6 +82,7 @@ object DownloadsRepository {
 
     fun onProfileChanged() {
         loadFromDisk()
+        OfficeRelay.onProfileChanged()
     }
 
     fun markCompletedSeen() {
@@ -184,6 +188,8 @@ object DownloadsRepository {
         stream: StreamItem,
         episodeOverview: String? = null,
         showMeta: MetaDetails? = null,
+        // Fork (firefountain): let OFFICE download and shrink the file first.
+        viaOffice: Boolean = false,
     ): DownloadEnqueueResult {
         ensureLoaded()
 
@@ -272,11 +278,21 @@ object DownloadsRepository {
             errorMessage = null,
             createdAtEpochMs = now,
             updatedAtEpochMs = now,
-        )
+        ).let { item ->
+            if (viaOffice) {
+                item.copy(
+                    office = OfficeLink(clientJobId = newOfficeClientJobId()),
+                    transfer = item.transfer.copy(phase = DownloadPhase.OnOffice.name),
+                )
+            } else {
+                item
+            }
+        }
         currentItems.add(0, queuedItem)
         publish(currentItems)
         persist()
         advanceDownloadQueue()
+        if (viaOffice) OfficeRelay.syncSoon()
         val item = _uiState.value.items.firstOrNull { it.id == downloadId } ?: queuedItem
 
         return if (item.status == DownloadStatus.Queued) {
@@ -430,6 +446,15 @@ object DownloadsRepository {
                     nextRetryAtEpochMs = null,
                     lastError = null,
                 ),
+                office = item.office?.let { link ->
+                    when {
+                        link.state == OfficeJobState.READY -> link
+                        // OFFICE gave up (or never got it): send it again as a new job.
+                        link.state == OfficeJobState.FAILED || link.jobId == null ->
+                            OfficeLink(clientJobId = newOfficeClientJobId())
+                        else -> link
+                    }
+                },
             )
             item.id to reset
         }
@@ -464,6 +489,7 @@ object DownloadsRepository {
         val targets = current.filter { it.id in ids }
         if (targets.isEmpty()) return
         targets.forEach { item ->
+            if (item.office != null) OfficeRelay.onItemRemoved(item)
             dropHandle(item.id)?.cancel()
             val uri = DownloadsPlatformDownloader.resolveLocalFileUri(item.localFileUri, item.fileName) ?: item.localFileUri
             DownloadsPlatformDownloader.removeFile(uri)
@@ -650,6 +676,169 @@ object DownloadsRepository {
         }
     }
 
+    // ------------------------------------------------------------------ Fork (firefountain): OFFICE
+
+    internal fun updateOfficeItems(transform: (DownloadItem) -> DownloadItem) {
+        if (!hasLoaded) return
+        val current = _uiState.value.items
+        val updated = current.map { if (it.office != null) transform(it) else it }
+        if (updated != current) {
+            publish(updated)
+            persist()
+        }
+    }
+
+    internal fun applyOfficeFailure(downloadId: String, message: String) {
+        mutateItem(downloadId) { item ->
+            item.copy(
+                status = DownloadStatus.Failed,
+                errorMessage = message,
+                updatedAtEpochMs = DownloadsClock.nowEpochMs(),
+                office = item.office?.copy(state = OfficeJobState.FAILED, message = message),
+                transfer = item.transfer.copy(phase = DownloadPhase.Failed.name, lastError = message),
+            )
+        }
+        persist()
+    }
+
+    internal fun markOfficeDelivered(downloadId: String) {
+        mutateItem(downloadId) { it.copy(office = it.office?.copy(delivered = true)) }
+        persist()
+    }
+
+    /**
+     * Applies OFFICE's view of a job to this profile's downloads: progress while OFFICE works, then
+     * a normal (resumable, background) download of the shrunk file once it is ready. Jobs queued from
+     * another device of the same profile are added here when [createIfMissing].
+     */
+    internal fun applyOfficeJob(job: OfficeJobDto, endpoint: OfficeEndpoint, createIfMissing: Boolean) {
+        if (!hasLoaded) return
+        val items = _uiState.value.items
+        val existing = items.firstOrNull { item ->
+            val link = item.office ?: return@firstOrNull false
+            link.jobId == job.id || (job.clientJobId != null && link.clientJobId == job.clientJobId)
+        }
+        if (existing == null) {
+            if (!createIfMissing || job.state == OfficeJobState.CANCELLED || job.state == OfficeJobState.FAILED) return
+            val key = buildLogicalKey(job.meta.parentMetaId, job.meta.season, job.meta.episode)
+            if (items.any { it.logicalContentKey == key && it.status == DownloadStatus.Completed }) return
+            addOfficeItem(job)
+            return
+        }
+        if (existing.status == DownloadStatus.Completed) {
+            if (existing.office?.jobId != job.id) {
+                mutateItem(existing.id) { it.copy(office = it.office?.copy(jobId = job.id)) }
+                persist()
+            }
+            return
+        }
+        when (job.state) {
+            OfficeJobState.CANCELLED -> {
+                InAppLogger.info("Downloads/OFFICE", "${existing.id}: cancelled on OFFICE")
+                val remaining = items.filterNot { it.id == existing.id }
+                publish(remaining)
+                persist()
+            }
+            OfficeJobState.FAILED -> applyOfficeFailure(existing.id, "OFFICE: ${job.message ?: "processing failed"}")
+            OfficeJobState.READY -> {
+                val file = job.file ?: return
+                if (existing.office?.state == OfficeJobState.READY) return
+                mutateItem(existing.id) { item ->
+                    item.copy(
+                        status = if (item.status == DownloadStatus.Paused) DownloadStatus.Paused else DownloadStatus.Queued,
+                        sourceUrl = file.url,
+                        sourceHeaders = emptyMap(),
+                        sourceResponseHeaders = emptyMap(),
+                        subtitleRequests = emptyList(),
+                        sourceSubtitles = file.subtitles.map { StreamSubtitle(it.url, it.language.orEmpty(), it.name) },
+                        fileName = item.fileName.substringBeforeLast('.') + ".mp4",
+                        streamTitle = "OFFICE • ${item.streamTitle}",
+                        totalBytes = file.size ?: item.totalBytes,
+                        downloadedBytes = 0L,
+                        errorMessage = null,
+                        updatedAtEpochMs = DownloadsClock.nowEpochMs(),
+                        office = item.office?.mergedWith(job),
+                        transfer = item.transfer.copy(phase = DownloadPhase.Queued.name, restartReason = null, lastError = null),
+                    )
+                }
+                persist()
+                InAppLogger.info("Downloads/OFFICE", "${existing.id}: ready on OFFICE, downloading to this device")
+                advanceDownloadQueue()
+            }
+            else -> {
+                val merged = existing.office?.mergedWith(job)
+                if (merged != existing.office) {
+                    mutateItem(existing.id) { item ->
+                        item.copy(
+                            office = merged,
+                            status = if (item.status == DownloadStatus.Failed) DownloadStatus.Queued else item.status,
+                            errorMessage = null,
+                            transfer = item.transfer.copy(phase = DownloadPhase.OnOffice.name),
+                        )
+                    }
+                    persist()
+                }
+            }
+        }
+    }
+
+    private fun addOfficeItem(job: OfficeJobDto) {
+        val meta = job.meta
+        val now = DownloadsClock.nowEpochMs()
+        val downloadId = nextDownloadId(now)
+        val ready = job.state == OfficeJobState.READY && job.file != null
+        val item = DownloadItem(
+            id = downloadId,
+            contentType = meta.type,
+            parentMetaId = meta.parentMetaId,
+            parentMetaType = meta.type,
+            videoId = meta.videoId,
+            title = meta.title,
+            logo = meta.logo,
+            poster = meta.poster,
+            background = meta.background,
+            seasonNumber = meta.season,
+            episodeNumber = meta.episode,
+            episodeTitle = meta.episodeTitle,
+            episodeThumbnail = meta.episodeThumbnail,
+            streamTitle = "OFFICE 720p",
+            providerName = "OFFICE",
+            sourceUrl = job.file?.url.orEmpty(),
+            sourceSubtitles = job.file?.subtitles.orEmpty().map { StreamSubtitle(it.url, it.language.orEmpty(), it.name) },
+            fileName = buildFileName(
+                title = meta.title,
+                seasonNumber = meta.season,
+                episodeNumber = meta.episode,
+                episodeTitle = meta.episodeTitle,
+                fallbackTitle = "OFFICE",
+                sourceUrl = "office.mp4",
+                downloadId = downloadId,
+            ),
+            status = DownloadStatus.Queued,
+            totalBytes = job.file?.size,
+            createdAtEpochMs = now,
+            updatedAtEpochMs = now,
+            office = OfficeLink(
+                clientJobId = job.clientJobId ?: job.id,
+                jobId = job.id,
+                state = job.state,
+                progress = job.progress.toFloat().coerceIn(0f, 1f),
+                message = job.message,
+            ),
+            transfer = DownloadTransferInfo(phase = if (ready) DownloadPhase.Queued.name else DownloadPhase.OnOffice.name),
+        )
+        updateOfflineMetadata(
+            meta = null, parentMetaId = meta.parentMetaId, parentMetaType = meta.type, title = meta.title,
+            logo = meta.logo, poster = meta.poster, background = meta.background, videoId = meta.videoId,
+            episodeTitle = meta.episodeTitle, episodeThumbnail = meta.episodeThumbnail, episodeOverview = null,
+            seasonNumber = meta.season, episodeNumber = meta.episode,
+        )
+        publish(listOf(item) + _uiState.value.items)
+        persist()
+        InAppLogger.info("Downloads/OFFICE", "added ${job.id} from OFFICE as $downloadId")
+        if (ready) advanceDownloadQueue()
+    }
+
     /**
      * Fork (firefountain): lets the platform downloader record transfer details (phase, retry
      * state, resume support, restart reasons). Phase changes are persisted immediately; anything
@@ -793,6 +982,9 @@ internal object DownloadsCodec {
 }
 
 private const val PROGRESS_PERSIST_INTERVAL_MS = 5_000L
+
+@OptIn(kotlin.uuid.ExperimentalUuidApi::class)
+internal fun newOfficeClientJobId(): String = kotlin.uuid.Uuid.random().toString()
 
 private fun sanitizeRequestHeaders(headers: Map<String, String>?): Map<String, String> =
     headers

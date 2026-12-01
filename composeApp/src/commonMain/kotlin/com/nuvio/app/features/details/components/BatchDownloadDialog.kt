@@ -74,6 +74,8 @@ fun BatchDownloadDialog(
     isEpisodeWatched: (MetaVideo) -> Boolean = { false },
     onDismissRequest: () -> Unit,
     onConfirm: () -> Unit,
+    // Fork (firefountain): queue the selection on OFFICE (shown only when OFFICE is set up).
+    onConfirmViaOffice: (() -> Unit)? = null,
 ) {
     var overrideTargetItem by remember { mutableStateOf<PlannedEpisodeItem?>(null) }
 
@@ -91,6 +93,7 @@ fun BatchDownloadDialog(
                 seasonIndex = step.seasonIndex,
                 onDismissRequest = onDismissRequest,
                 onConfirm = onConfirm,
+                onConfirmViaOffice = onConfirmViaOffice,
                 onOverrideClicked = { overrideTargetItem = it },
             )
         }
@@ -308,6 +311,7 @@ private fun SourceSelectionDialog(
     seasonIndex: Int,
     onDismissRequest: () -> Unit,
     onConfirm: () -> Unit,
+    onConfirmViaOffice: (() -> Unit)?,
     onOverrideClicked: (PlannedEpisodeItem) -> Unit,
 ) {
     val totalSeasons = plan.seasonsToSource.size
@@ -408,11 +412,21 @@ private fun SourceSelectionDialog(
                     loading = isPlanning,
                 )
             } else {
+                val canQueue = !isPlanning && plan.seasonPlans.values.any { it.readyToDownloadCount > 0 }
+                if (onConfirmViaOffice != null) {
+                    DialogButton(
+                        text = stringResource(Res.string.downloads_fork_queue_on_office),
+                        onClick = onConfirmViaOffice,
+                        style = DialogButtonStyle.Secondary,
+                        enabled = canQueue,
+                        loading = isPlanning,
+                    )
+                }
                 DialogButton(
                     text = stringResource(Res.string.downloads_action_queue),
                     onClick = onConfirm,
                     style = DialogButtonStyle.Primary,
-                    enabled = !isPlanning && plan.seasonPlans.values.any { it.readyToDownloadCount > 0 },
+                    enabled = canQueue,
                     loading = isPlanning,
                 )
             }

@@ -11,4 +11,11 @@
     <string name="downloads_fork_no_resume_hint">Server can\'t resume this file</string>
     <string name="downloads_fork_restarted">Restarted: %1$s</string>
     <string name="downloads_fork_seconds">%1$d s</string>
+    <string name="downloads_fork_download_via_office">Download via OFFICE (smaller, 720p)</string>
+    <string name="downloads_fork_queue_on_office">Queue on OFFICE</string>
+    <string name="downloads_fork_sent_to_office">Sent to OFFICE. It will arrive here when ready.</string>
+    <string name="downloads_fork_office_submitting">Sending to OFFICE…</string>
+    <string name="downloads_fork_office_queued">Waiting on OFFICE</string>
+    <string name="downloads_fork_office_downloading">OFFICE is downloading • %1$s</string>
+    <string name="downloads_fork_office_transcoding">OFFICE is shrinking it • %1$s</string>
 </resources>

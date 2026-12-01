@@ -45,6 +45,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -106,6 +107,7 @@ import com.nuvio.app.navigation.LocalNativeNavigationBarHidden
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 import nuvio.composeapp.generated.resources.*
+import com.nuvio.app.features.downloads.OfficeRelay
 import org.jetbrains.compose.resources.stringResource
 import com.nuvio.app.core.ui.glass.LocalLiquidGlassBackdrop
 import com.nuvio.app.core.ui.glass.ambientLiquidGlass
@@ -254,7 +256,7 @@ fun StreamsScreen(
         )
     }
 
-    val startStreamDownload: (StreamItem) -> Unit = { stream ->
+    val startStreamDownload: (StreamItem, Boolean) -> Unit = { stream, viaOffice ->
 
             if (DirectDebridPlaybackResolver.shouldResolveToPlayableStream(stream)) {
                 downloadScope.launch {
@@ -280,6 +282,7 @@ fun StreamsScreen(
                                 episodeThumbnail = episodeThumbnail,
                                 stream = resolved.stream,
                                 episodeOverview = episodeOverview,
+                                viaOffice = viaOffice,
                             )
                             NuvioToastController.show(result.toastMessage())
                         }
@@ -307,6 +310,7 @@ fun StreamsScreen(
                     episodeThumbnail = episodeThumbnail,
                     stream = stream,
                     episodeOverview = episodeOverview,
+                    viaOffice = viaOffice,
                 )
                 NuvioToastController.show(result.toastMessage())
             }
@@ -429,7 +433,8 @@ fun StreamsScreen(
                     NuvioToastController.show(noDirectStreamLinkText)
                 }
             },
-            onDownload = startStreamDownload,
+            onDownload = { stream -> startStreamDownload(stream, false) },
+            onDownloadViaOffice = { stream -> startStreamDownload(stream, true) },
             onOpen = { stream, openExternally ->
                 onStreamActionOpen(
                     stream,
@@ -1262,9 +1267,11 @@ private fun StreamActionsSheet(
     onDismiss: () -> Unit,
     onCopyLink: (StreamItem) -> Unit,
     onDownload: (StreamItem) -> Unit,
+    onDownloadViaOffice: (StreamItem) -> Unit,
     onOpen: (StreamItem, openExternally: Boolean) -> Unit,
 ) {
     if (stream == null) return
+    val officeEndpoint by OfficeRelay.endpoint.collectAsState()
 
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val coroutineScope = rememberCoroutineScope()
@@ -1366,6 +1373,19 @@ private fun StreamActionsSheet(
                         }
                     },
                 )
+                // Fork (firefountain): OFFICE downloads and shrinks it, the phone collects it.
+                if (officeEndpoint != null) {
+                    NuvioBottomSheetActionRow(
+                        icon = Icons.Rounded.Download,
+                        title = stringResource(Res.string.downloads_fork_download_via_office),
+                        onClick = {
+                            onDownloadViaOffice(stream)
+                            coroutineScope.launch {
+                                dismissNuvioBottomSheet(sheetState = sheetState, onDismiss = onDismiss)
+                            }
+                        },
+                    )
+                }
             }
         }
     }

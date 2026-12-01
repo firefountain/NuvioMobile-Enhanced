@@ -1,0 +1,98 @@
+# OFFICE relay — contract between the app and OFFICE (v1)
+
+*Fork (firefountain).* OFFICE (Windows, NVIDIA GPU, on ZeroTier) downloads a source chosen in the app,
+transcodes it to a phone-sized file, and serves it back. Each Nuvio **profile** has its own queue and
+files. The app finds OFFICE through a **plugin repository** installed in that profile, so it syncs to
+every device signed into the profile.
+
+## Identity and transport
+
+* Service `NuvioRelay` on OFFICE, HTTP on port **8790**, reachable on ZeroTier (`10.242.0.0/16`) and
+  the home LAN only (Windows Firewall rule), never the internet.
+* One **profile token** per Nuvio profile: 32 random bytes, base64url (43 chars), created in the OFFICE
+  admin page. The token *is* the credential and appears only in the URL path (`/p/{token}/…`).
+  Unknown token → `404` (not 401, so tokens cannot be probed). Tokens are never logged; logs use the
+  profile name.
+* Plugin URL a profile installs: `http://<office-ip>:8790/p/{token}/manifest.json`.
+
+## Plugin manifest — `GET /p/{token}/manifest.json`
+
+A normal Nuvio plugin repository manifest plus one extra field the fork reads (upstream builds ignore it):
+
+```json
+{
+  "name": "OFFICE",
+  "version": "1.0.0",
+  "description": "Downloads and shrinks videos on OFFICE for <profile name>",
+  "author": "OFFICE",
+  "scrapers": [
+    { "id": "office-library", "name": "OFFICE", "version": "1.0.0", "filename": "office.js",
+      "supportedTypes": ["movie", "tv"], "enabled": true }
+  ],
+  "nuvioRelay": { "version": 1, "api": "http://<office-ip>:8790/p/{token}/api/v1", "profile": "<profile name>" }
+}
+```
+
+`office.js` (served at `/p/{token}/office.js`) is a scraper that returns streams for *ready* OFFICE files
+of the requested title, so finished transcodes can also be streamed at home.
+
+## Jobs
+
+### Create — `POST {api}/jobs`
+```json
+{
+  "clientJobId": "uuid from the app (idempotency: same id → same job, 200 instead of 201)",
+  "source": { "url": "https://…direct link…", "headers": { "User-Agent": "…" } },
+  "meta": {
+    "type": "movie | series", "parentMetaId": "tt0903747", "videoId": "tt0903747:1:2",
+    "title": "Breaking Bad", "season": 1, "episode": 2, "episodeTitle": "Cat's in the Bag…",
+    "poster": "https://…", "background": "https://…", "logo": "https://…", "episodeThumbnail": "https://…"
+  },
+  "quality": "720p-hevc",
+  "subtitles": [ { "url": "https://…srt", "language": "en", "name": "English" } ]
+}
+```
+→ `201` (or `200` for a repeated `clientJobId`) with the job object. `400` on invalid input (only
+`http`/`https` sources, size limits on fields). Source URLs and headers are secrets: stored only in the
+job file on OFFICE, never logged, never returned by the API.
+
+### List — `GET {api}/jobs?since=<epochMs>`
+`{ "jobs": [job, …], "serverTime": epochMs }` — this profile's jobs updated after `since` (all if absent).
+
+### Job object
+```json
+{
+  "id": "j_01HV…", "clientJobId": "…", "createdAt": 0, "updatedAt": 0,
+  "state": "queued | downloading | transcoding | ready | failed | cancelled",
+  "progress": 0.0, "stageProgress": 0.0, "message": "human-readable status or error",
+  "meta": { …as submitted… }, "quality": "720p-hevc",
+  "file": {
+    "url": "http://<office-ip>:8790/p/{token}/files/{id}/Breaking.Bad.S01E02.mp4",
+    "name": "Breaking.Bad.S01E02.mp4", "size": 412345678, "sha256": "…", "etag": "\"…\"",
+    "durationSec": 2880, "width": 1280, "height": 720, "videoCodec": "hevc", "audioCodec": "aac",
+    "subtitles": [ { "url": ".../files/{id}/Breaking.Bad.S01E02.en.srt", "language": "en", "name": "English" } ]
+  },
+  "deliveredTo": ["device-id", …]
+}
+```
+`file` is present only when `state == "ready"`.
+
+### Cancel / delete — `DELETE {api}/jobs/{id}`
+Stops work and deletes the job's files. `204`.
+
+### Delivered — `POST {api}/jobs/{id}/delivered` `{ "deviceId": "…" }`
+The phone finished downloading the file. OFFICE keeps files for `retention_days` (default 14) after the
+last delivery, then deletes them.
+
+## Files — `GET /p/{token}/files/{id}/{name}`
+Static file with `Accept-Ranges: bytes`, strong `ETag`, `Last-Modified`, `Content-Length`, correct
+206/416 handling and `If-Range` — the app's resumable downloader relies on this.
+
+## Health — `GET {api}/health`
+`{ "ok": true, "version": "…", "gpuEncoder": "hevc_nvenc | libx265", "queue": { "queued": 0, "active": 0 }, "freeBytes": 0 }`
+
+## Output format (720p-hevc)
+MP4, `+faststart`, HEVC Main tagged `hvc1` (required for Apple players), max 1280×720 keeping aspect,
+~1.2 Mbit/s target (constant-quality capped at 2.5 Mbit/s), AAC stereo 128 kbit/s from the default audio
+track, text subtitles extracted to `.srt` sidecars (image subtitles skipped). Sources already at or below
+the target are remuxed instead of re-encoded. Expect ~400–600 MB per 45-minute episode.

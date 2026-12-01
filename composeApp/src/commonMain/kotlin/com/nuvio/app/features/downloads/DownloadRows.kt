@@ -44,6 +44,10 @@ import nuvio.composeapp.generated.resources.details_actions_menu_label
 import nuvio.composeapp.generated.resources.downloads_downloading_count
 import nuvio.composeapp.generated.resources.downloads_episodes
 import nuvio.composeapp.generated.resources.downloads_fork_no_resume_hint
+import nuvio.composeapp.generated.resources.downloads_fork_office_downloading
+import nuvio.composeapp.generated.resources.downloads_fork_office_queued
+import nuvio.composeapp.generated.resources.downloads_fork_office_submitting
+import nuvio.composeapp.generated.resources.downloads_fork_office_transcoding
 import nuvio.composeapp.generated.resources.downloads_fork_restarted
 import nuvio.composeapp.generated.resources.downloads_fork_seconds
 import nuvio.composeapp.generated.resources.downloads_fork_status_connecting
@@ -341,6 +345,15 @@ private fun activeStatusText(item: DownloadItem, speedBytesPerSecond: Long?): St
         formatBytes(item.downloadedBytes)
     }
     val phase = DownloadStateMachine.phaseOf(item)
+    item.office?.takeIf { item.isAwaitingOffice && item.status != DownloadStatus.Paused }?.let { link ->
+        val percent = "${(link.progress * 100f).toInt()}%"
+        return when (link.state) {
+            OfficeJobState.SUBMITTING -> link.message ?: stringResource(Res.string.downloads_fork_office_submitting)
+            OfficeJobState.DOWNLOADING -> stringResource(Res.string.downloads_fork_office_downloading, percent)
+            OfficeJobState.TRANSCODING -> stringResource(Res.string.downloads_fork_office_transcoding, percent)
+            else -> link.message ?: stringResource(Res.string.downloads_fork_office_queued)
+        }
+    }
     if (item.status == DownloadStatus.Paused) {
         return if (item.transfer.resumeSupported == false && item.downloadedBytes > 0L) {
             stringResource(Res.string.downloads_fork_status_paused_no_resume, transferred)

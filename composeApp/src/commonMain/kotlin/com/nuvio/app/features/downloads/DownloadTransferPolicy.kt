@@ -16,6 +16,8 @@ import kotlinx.serialization.Serializable
  */
 enum class DownloadPhase(val status: DownloadStatus?) {
     Queued(DownloadStatus.Queued),
+    /** OFFICE is downloading/shrinking the file; the phone fetches it when it is ready. */
+    OnOffice(DownloadStatus.Queued),
     WaitingForNetwork(DownloadStatus.Queued),
     Starting(DownloadStatus.Downloading),
     Resuming(DownloadStatus.Downloading),
@@ -38,8 +40,12 @@ enum class DownloadPhase(val status: DownloadStatus?) {
 /** Which phase changes are legal. Illegal ones are logged and ignored instead of corrupting state. */
 object DownloadStateMachine {
     private val transitions: Map<DownloadPhase, Set<DownloadPhase>> = mapOf(
+        DownloadPhase.OnOffice to setOf(
+            DownloadPhase.Queued, DownloadPhase.Starting, DownloadPhase.Paused, DownloadPhase.Failed,
+            DownloadPhase.Cancelled,
+        ),
         DownloadPhase.Queued to setOf(
-            DownloadPhase.Starting, DownloadPhase.Resuming, DownloadPhase.WaitingForNetwork,
+            DownloadPhase.OnOffice, DownloadPhase.Starting, DownloadPhase.Resuming, DownloadPhase.WaitingForNetwork,
             DownloadPhase.Paused, DownloadPhase.Completed, DownloadPhase.Failed, DownloadPhase.Cancelled,
         ),
         DownloadPhase.WaitingForNetwork to setOf(
@@ -72,11 +78,11 @@ object DownloadStateMachine {
         ),
         DownloadPhase.Pausing to setOf(DownloadPhase.Paused, DownloadPhase.Cancelled, DownloadPhase.Queued),
         DownloadPhase.Paused to setOf(
-            DownloadPhase.Queued, DownloadPhase.Resuming, DownloadPhase.Starting, DownloadPhase.Cancelled,
+            DownloadPhase.OnOffice, DownloadPhase.Queued, DownloadPhase.Resuming, DownloadPhase.Starting, DownloadPhase.Cancelled,
             DownloadPhase.Completed,
         ),
         DownloadPhase.Failed to setOf(
-            DownloadPhase.Queued, DownloadPhase.Resuming, DownloadPhase.Starting, DownloadPhase.Cancelled,
+            DownloadPhase.OnOffice, DownloadPhase.Queued, DownloadPhase.Resuming, DownloadPhase.Starting, DownloadPhase.Cancelled,
             DownloadPhase.Completed,
         ),
         DownloadPhase.Completed to setOf(DownloadPhase.Cancelled),

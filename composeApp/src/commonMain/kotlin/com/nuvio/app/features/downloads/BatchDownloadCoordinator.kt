@@ -444,7 +444,7 @@ object BatchDownloadCoordinator {
     }
 
     /** Closes the dialog and queues every planned episode that has a source. */
-    fun queuePlan(): BatchQueueResult {
+    fun queuePlan(viaOffice: Boolean = false): BatchQueueResult {
         val plan = _activePlan.value ?: return BatchQueueResult.NothingToQueue
         val itemsToQueue = plan.seasonsToSource
             .flatMap { season ->
@@ -459,7 +459,7 @@ object BatchDownloadCoordinator {
         closePlan()
         if (itemsToQueue.isEmpty()) return BatchQueueResult.NothingToQueue
 
-        BatchDownloadQueuer.queue(plan.meta, itemsToQueue)
+        BatchDownloadQueuer.queue(plan.meta, itemsToQueue, viaOffice)
         return BatchQueueResult.Queued
     }
 

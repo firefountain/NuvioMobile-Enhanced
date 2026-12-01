@@ -112,6 +112,8 @@ data class DownloadItem(
     val updatedAtEpochMs: Long,
     // Fork (firefountain): optional transfer details; absent in records written by older builds.
     val transfer: DownloadTransferInfo = DownloadTransferInfo(),
+    // Fork (firefountain): set when OFFICE downloads and shrinks this file first.
+    val office: OfficeLink? = null,
 ) {
     val contentId: String
         get() = parentMetaId.trim().ifBlank { id }
