@@ -64,8 +64,12 @@ val DownloadItem.isAwaitingOffice: Boolean
 
 // ---------------------------------------------------------------------- wire format (contract v1)
 
-/** OFFICE on the family ZeroTier network. Fork-private build, so the address is built in. */
-internal const val OFFICE_BASE_URL = "http://10.242.133.206:8792"
+/**
+ * OFFICE's addresses, tried in order. Fork-private build, so they are built in: the home network
+ * first (no VPN needed at home), then ZeroTier for phones that have it when away from home.
+ */
+internal val OFFICE_BASE_URLS = listOf("http://192.168.1.54:8792", "http://10.242.133.206:8792")
+private const val OFFICE_CONNECT_TIMEOUT_MS = 4_000L
 
 @Serializable
 internal data class OfficeProvisionRequest(
@@ -270,7 +274,7 @@ object OfficeRelay {
             InAppLogger.info(TAG, "OFFICE setup waiting: not signed in to a Nuvio account")
             return null
         }
-        InAppLogger.info(TAG, "OFFICE setup: registering profile ${profile.name.ifBlank { "#${profile.profileIndex}" }} with $OFFICE_BASE_URL")
+        InAppLogger.info(TAG, "OFFICE setup: registering profile ${profile.name.ifBlank { "#${profile.profileIndex}" }}")
         val device = com.nuvio.app.core.auth.currentDeviceClientMetadata()
         val request = OfficeProvisionRequest(
             accountId = accountId,
@@ -280,16 +284,39 @@ object OfficeRelay {
             deviceName = "${profile.name.ifBlank { "Profile ${profile.profileIndex}" }} · ${device.deviceName}",
             platform = device.platform,
         )
-        val response = httpRequestRaw(
-            method = "POST",
-            url = "$OFFICE_BASE_URL/provision",
-            headers = mapOf("Content-Type" to "application/json", "Accept" to "application/json"),
-            body = json.encodeToString(OfficeProvisionRequest.serializer(), request),
-        )
+        val body = json.encodeToString(OfficeProvisionRequest.serializer(), request)
+        var response: com.nuvio.app.features.addons.RawHttpResponse? = null
+        for (base in OFFICE_BASE_URLS) {
+            response = kotlinx.coroutines.withTimeoutOrNull(OFFICE_CONNECT_TIMEOUT_MS) {
+                runCatching {
+                    httpRequestRaw(
+                        method = "POST",
+                        url = "$base/provision",
+                        headers = mapOf("Content-Type" to "application/json", "Accept" to "application/json"),
+                        body = body,
+                    )
+                }.getOrNull()
+            }
+            if (response != null) {
+                InAppLogger.info(TAG, "OFFICE reached at $base")
+                break
+            }
+        }
+        response ?: error("OFFICE not reachable (home network or ZeroTier needed)")
         if (response.status == 403) error("OFFICE belongs to another Nuvio account")
         if (response.status !in 200..299) error("OFFICE answered HTTP ${response.status}")
         val provisioned = json.decodeFromString(OfficeProvisionResponse.serializer(), response.body)
         if (ProfileRepository.activeProfileId != profileId) return null
+        // Remove OFFICE plugin links for this profile that point at another address (e.g. the earlier
+        // ZeroTier link, which the TV cannot load); the profile keeps exactly one, synced everywhere.
+        val tokenPath = provisioned.token?.let { "/p/$it/manifest.json" }
+        PluginRepository.uiState.value.repositories
+            .map { it.manifestUrl }
+            .filter { tokenPath != null && it.endsWith(tokenPath) && it != provisioned.pluginUrl }
+            .forEach { stale ->
+                InAppLogger.info(TAG, "replacing an old OFFICE plugin link")
+                PluginRepository.removeRepository(stale)
+            }
         val known = PluginRepository.uiState.value.repositories.any { it.manifestUrl == provisioned.pluginUrl }
         if (!known) {
             // Install OFFICE's plugin into this profile; Nuvio syncs it to the profile's other devices.
@@ -355,6 +382,8 @@ object OfficeRelay {
                 // Usually: not on home Wi-Fi / ZeroTier. Not an error for the downloads themselves.
                 InAppLogger.warn(TAG, "OFFICE sync failed: ${error.message ?: error::class.simpleName}")
                 _lastError.value = error.message
+                // Address may have changed (left home → ZeroTier, or back): find OFFICE again next time.
+                discoveredAtMs = 0L
                 markUnreachable("Waiting for OFFICE (home Wi-Fi or ZeroTier)")
             }
         }
