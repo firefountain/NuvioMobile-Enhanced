@@ -424,6 +424,12 @@ object DownloadsRepository {
                 errorMessage = null,
                 localFileUri = null,
                 updatedAtEpochMs = now,
+                transfer = item.transfer.copy(
+                    phase = DownloadPhase.Queued.name,
+                    retryAttempt = 0,
+                    nextRetryAtEpochMs = null,
+                    lastError = null,
+                ),
             )
             item.id to reset
         }
@@ -570,6 +576,11 @@ object DownloadsRepository {
                             totalBytes = totalBytes?.takeIf { it > 0L } ?: current.totalBytes,
                             errorMessage = null,
                             updatedAtEpochMs = DownloadsClock.nowEpochMs(),
+                            transfer = current.transfer.copy(
+                                phase = DownloadPhase.Completed.name,
+                                nextRetryAtEpochMs = null,
+                                lastError = null,
+                            ),
                         )
                     }
                     advanceDownloadQueue()
@@ -582,10 +593,16 @@ object DownloadsRepository {
                         if (current.status != DownloadStatus.Downloading) {
                             current
                         } else {
+                            val error = message.ifBlank { runBlocking { getString(Res.string.download_failed) } }
                             current.copy(
                                 status = DownloadStatus.Failed,
-                                errorMessage = message.ifBlank { runBlocking { getString(Res.string.download_failed) } },
+                                errorMessage = error,
                                 updatedAtEpochMs = DownloadsClock.nowEpochMs(),
+                                transfer = current.transfer.copy(
+                                    phase = DownloadPhase.Failed.name,
+                                    nextRetryAtEpochMs = null,
+                                    lastError = error,
+                                ),
                             )
                         }
                     }
@@ -631,6 +648,45 @@ object DownloadsRepository {
             val item = updated.firstOrNull { it.id == downloadId }
             if (item == null || item.status != DownloadStatus.Downloading || shouldPersistProgress(item)) persist()
         }
+    }
+
+    /**
+     * Fork (firefountain): lets the platform downloader record transfer details (phase, retry
+     * state, resume support, restart reasons). Phase changes are persisted immediately; anything
+     * else rides on the regular throttled progress save.
+     */
+    internal fun updateTransfer(downloadId: String, transform: (DownloadTransferInfo) -> DownloadTransferInfo) {
+        if (!hasLoaded) return
+        val current = _uiState.value.items.firstOrNull { it.id == downloadId } ?: return
+        val updated = transform(current.transfer)
+        if (updated == current.transfer) return
+        replaceItem(current.copy(transfer = updated))
+        if (updated.phase != current.transfer.phase || updated.restartReason != current.transfer.restartReason) persist()
+    }
+
+    /**
+     * Fork (firefountain): a native transfer finished while nothing in this process was tracking it
+     * (typically after the app was relaunched). Marks the download completed instead of losing it.
+     */
+    internal fun reconcileFinishedDownload(downloadId: String, localFileUri: String, totalBytes: Long?) {
+        if (!hasLoaded) return
+        val current = _uiState.value.items.firstOrNull { it.id == downloadId } ?: return
+        if (current.status == DownloadStatus.Completed) return
+        dropHandle(downloadId)
+        replaceItem(
+            current.copy(
+                status = DownloadStatus.Completed,
+                localFileUri = localFileUri,
+                downloadedBytes = totalBytes?.takeIf { it > 0L } ?: current.downloadedBytes,
+                totalBytes = totalBytes?.takeIf { it > 0L } ?: current.totalBytes,
+                errorMessage = null,
+                updatedAtEpochMs = DownloadsClock.nowEpochMs(),
+                transfer = current.transfer.copy(phase = DownloadPhase.Completed.name, nextRetryAtEpochMs = null, lastError = null),
+            ),
+        )
+        _hasUnseenCompleted.value = true
+        persist()
+        advanceDownloadQueue()
     }
 
     /** Forgets a transfer's handle and its progress-save timestamp. */

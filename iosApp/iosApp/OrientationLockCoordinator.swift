@@ -13,6 +13,9 @@ final class OrientationLockAppDelegate: NSObject, UIApplicationDelegate, UNUserN
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
         OrientationLockCoordinator.shared.start()
+        // Fork (firefountain): reconnect to the background download session at launch so
+        // transfers that progressed or finished while the app was not running are reconciled.
+        DownloadsPlatformDownloader_iosKt.startDownloadsBackgroundSession()
         DownloadsLiveActivityManager.shared.start()
         UNUserNotificationCenter.current().delegate = self
         return true

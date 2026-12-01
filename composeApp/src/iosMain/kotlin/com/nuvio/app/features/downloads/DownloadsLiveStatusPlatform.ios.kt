@@ -15,6 +15,11 @@ internal actual object DownloadsLiveStatusPlatform {
     }
 
     private var lastPayload: String? = null
+    // Fork (firefountain): progress-only changes are published at most every 2 s (status changes
+    // immediately), instead of rewriting NSUserDefaults and the Live Activity on every update.
+    private var lastStatusKey: String? = null
+    private var lastPublishedAtMs = 0L
+    private const val progressOnlyIntervalMs = 2_000L
 
     actual fun onItemsChanged(items: List<DownloadItem>) {
         val primary = items
@@ -51,6 +56,11 @@ internal actual object DownloadsLiveStatusPlatform {
         }
 
         if (payload == lastPayload) return
+        val statusKey = primary?.let { "${it.id}|${it.status}" }
+        val now = DownloadsClock.nowEpochMs()
+        if (statusKey == lastStatusKey && now - lastPublishedAtMs < progressOnlyIntervalMs) return
+        lastStatusKey = statusKey
+        lastPublishedAtMs = now
         lastPayload = payload
 
         val defaults = NSUserDefaults.standardUserDefaults

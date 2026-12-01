@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Fork (firefountain): download transfer status texts. English only; other locales fall back here. -->
+<resources>
+    <string name="downloads_fork_status_connecting">Connecting…</string>
+    <string name="downloads_fork_status_resuming">Resuming • %1$s</string>
+    <string name="downloads_fork_status_retrying_in">Retrying in %1$s (attempt %2$d of %3$d)</string>
+    <string name="downloads_fork_status_retrying_now">Retrying (attempt %1$d of %2$d)</string>
+    <string name="downloads_fork_status_waiting_wifi">Waiting for Wi-Fi • %1$s</string>
+    <string name="downloads_fork_status_stalled">Waiting for data • %1$s</string>
+    <string name="downloads_fork_status_paused_no_resume">Paused • %1$s • server can\'t resume, will restart</string>
+    <string name="downloads_fork_no_resume_hint">Server can\'t resume this file</string>
+    <string name="downloads_fork_restarted">Restarted: %1$s</string>
+    <string name="downloads_fork_seconds">%1$d s</string>
+</resources>

@@ -22,6 +22,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,6 +43,16 @@ import nuvio.composeapp.generated.resources.compose_action_pause
 import nuvio.composeapp.generated.resources.details_actions_menu_label
 import nuvio.composeapp.generated.resources.downloads_downloading_count
 import nuvio.composeapp.generated.resources.downloads_episodes
+import nuvio.composeapp.generated.resources.downloads_fork_no_resume_hint
+import nuvio.composeapp.generated.resources.downloads_fork_restarted
+import nuvio.composeapp.generated.resources.downloads_fork_seconds
+import nuvio.composeapp.generated.resources.downloads_fork_status_connecting
+import nuvio.composeapp.generated.resources.downloads_fork_status_paused_no_resume
+import nuvio.composeapp.generated.resources.downloads_fork_status_resuming
+import nuvio.composeapp.generated.resources.downloads_fork_status_retrying_in
+import nuvio.composeapp.generated.resources.downloads_fork_status_retrying_now
+import nuvio.composeapp.generated.resources.downloads_fork_status_stalled
+import nuvio.composeapp.generated.resources.downloads_fork_status_waiting_wifi
 import nuvio.composeapp.generated.resources.downloads_speed
 import nuvio.composeapp.generated.resources.downloads_status_downloading
 import nuvio.composeapp.generated.resources.downloads_status_failed
@@ -79,6 +90,8 @@ internal fun ActiveDownloadRow(
                 )
             } else {
                 StatusText(text = activeStatusText(item, speedBytesPerSecond))
+                // Fork (firefountain): make lost progress and non-resumable sources visible.
+                transferNoticeText(item)?.let { notice -> StatusText(text = notice, color = tokens.colors.warning) }
             }
         },
         trailing = {
@@ -327,8 +340,49 @@ private fun activeStatusText(item: DownloadItem, speedBytesPerSecond: Long?): St
     } else {
         formatBytes(item.downloadedBytes)
     }
+    val phase = DownloadStateMachine.phaseOf(item)
     if (item.status == DownloadStatus.Paused) {
-        return stringResource(Res.string.downloads_status_paused, transferred)
+        return if (item.transfer.resumeSupported == false && item.downloadedBytes > 0L) {
+            stringResource(Res.string.downloads_fork_status_paused_no_resume, transferred)
+        } else {
+            stringResource(Res.string.downloads_status_paused, transferred)
+        }
+    }
+    if (item.status == DownloadStatus.Queued) {
+        val allowMobile by DownloadsSettingsRepository.allowMobileDataDownloads.collectAsState()
+        val onWifi by DownloadNetworkGuard.transportState.collectAsState()
+        if (!allowMobile && !onWifi) return stringResource(Res.string.downloads_fork_status_waiting_wifi, transferred)
+    }
+    if (item.status == DownloadStatus.Downloading) {
+        when (phase) {
+            DownloadPhase.Retrying -> {
+                val attempt = item.transfer.retryAttempt
+                val max = item.transfer.maxRetryAttempts.coerceAtLeast(attempt)
+                val remainingMs = (item.transfer.nextRetryAtEpochMs ?: 0L) - DownloadsClock.nowEpochMs()
+                val retry = if (remainingMs > 1_000L) {
+                    stringResource(
+                        Res.string.downloads_fork_status_retrying_in,
+                        stringResource(Res.string.downloads_fork_seconds, (remainingMs / 1_000L).toInt()),
+                        attempt,
+                        max,
+                    )
+                } else {
+                    stringResource(Res.string.downloads_fork_status_retrying_now, attempt, max)
+                }
+                return listOfNotNull(retry, item.transfer.lastError?.takeIf { it.isNotBlank() })
+                    .joinToString(DownloadTextSeparator)
+            }
+            DownloadPhase.Starting -> if (item.downloadedBytes <= 0L) {
+                return stringResource(Res.string.downloads_fork_status_connecting)
+            }
+            DownloadPhase.Resuming -> if (speedBytesPerSecond == null) {
+                return stringResource(Res.string.downloads_fork_status_resuming, transferred)
+            }
+            else -> Unit
+        }
+        if (speedBytesPerSecond == 0L && item.downloadedBytes > 0L) {
+            return stringResource(Res.string.downloads_fork_status_stalled, transferred)
+        }
     }
     val percent = "${(item.progressFraction * 100f).toInt()}%"
     val speed = speedBytesPerSecond?.takeIf { it > 0L }
@@ -343,8 +397,20 @@ private fun activeStatusText(item: DownloadItem, speedBytesPerSecond: Long?): St
     if (total == null) {
         return listOf(transferred, speedText).joinToString(DownloadTextSeparator)
     }
-    val timeLeft = formatTimeLeft((total - item.downloadedBytes).coerceAtLeast(0L) * 1_000L / speed)
-    return listOf(percent, speedText, timeLeft).joinToString(DownloadTextSeparator)
+    val timeLeft = formatTimeLeft(ThroughputEstimator.etaMs(total - item.downloadedBytes, speed) ?: 0L)
+    return listOf(percent, transferred, speedText, timeLeft).joinToString(DownloadTextSeparator)
+}
+
+/** Fork (firefountain): second status line for restarts and sources that cannot resume. */
+@Composable
+private fun transferNoticeText(item: DownloadItem): String? {
+    item.transfer.restartReason?.takeIf { it.isNotBlank() && item.status != DownloadStatus.Completed }?.let {
+        return stringResource(Res.string.downloads_fork_restarted, it)
+    }
+    if (item.status == DownloadStatus.Downloading && item.transfer.resumeSupported == false) {
+        return stringResource(Res.string.downloads_fork_no_resume_hint)
+    }
+    return null
 }
 
 @Composable

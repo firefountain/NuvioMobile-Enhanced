@@ -110,6 +110,8 @@ data class DownloadItem(
     val errorMessage: String? = null,
     val createdAtEpochMs: Long,
     val updatedAtEpochMs: Long,
+    // Fork (firefountain): optional transfer details; absent in records written by older builds.
+    val transfer: DownloadTransferInfo = DownloadTransferInfo(),
 ) {
     val contentId: String
         get() = parentMetaId.trim().ifBlank { id }
