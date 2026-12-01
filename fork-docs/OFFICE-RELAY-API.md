@@ -128,3 +128,34 @@ Nobody copies plugin URLs. OFFICE's address is built into the fork app
 * `GET {api}/jobs?deviceId=…` returns only jobs for that device (targeted to it, or untargeted).
 * `meta` is pass-through only (so the file shows with its title/artwork on the phone); OFFICE needs only
   `source` to work. No TMDB id is required.
+
+---
+
+## v1.2 — send from any Nuvio app (TV, computer, web) to a phone
+
+Android TV (NuvioTV), the desktop app and webOS/Tizen all load Nuvio plugins, so the OFFICE plugin
+(already installed in every profile automatically, see v1.1) is the interface there. No app changes.
+
+### Profile add-ons — `PUT {api}/addons`
+`{ "addons": [ { "manifestUrl": "https://…/manifest.json", "name": "Torrentio" } ] }` → `204`.
+The fork iPhone app uploads the profile's enabled add-ons after provisioning and whenever they change.
+Stored per profile, protected like tokens (URLs can embed debrid keys); never logged or returned.
+
+### Scraper rows — `office.js`
+For any movie/episode the scraper returns one stream row per device registered to the profile:
+`name: "OFFICE"`, `title: "📥 Offline on <device name> (720p)"`,
+`url: "http://<office>:8792/p/{token}/send?id=<id>&type=<movie|tv>&s=<season>&e=<episode>&device=<deviceId>"`.
+Plugins receive an IMDb id (`tt…`) for most titles and a numeric TMDB id otherwise.
+
+### Send — `GET /p/{token}/send?…` (opened by the TV/computer's player)
+1. Deduplicates: the same (profile, title, episode, device) within 15 minutes reuses the existing job
+   (players re-request URLs, including Range requests).
+2. Resolves the IMDb id (numeric TMDB ids need the optional `tmdb_api_key`; without it → "can't send").
+3. Queries the profile's add-ons with the Stremio protocol (`/stream/{movie|series}/{tt…[:s:e]}.json`),
+   keeps direct `http(s)` URLs only (no magnets/infoHash), and picks the best: prefers 1080p then 720p,
+   then 2160p, debrid-cached markers, then smaller size; follows the source's `behaviorHints.proxyHeaders`.
+4. Fetches title/poster/episode title from Cinemeta (`https://v3-cinemeta.strem.io/meta/…`) for `meta`.
+5. Creates the job with `targetDeviceIds: [device]`.
+6. Answers with a short MP4 clip (Range-capable) saying "✓ Sent to <device>" or the reason it could
+   not ("No downloadable source found", "Needs a TMDB API key for this title", …), so the person at the
+   TV sees the outcome in the player. Clips are generated once per message with ffmpeg and cached.

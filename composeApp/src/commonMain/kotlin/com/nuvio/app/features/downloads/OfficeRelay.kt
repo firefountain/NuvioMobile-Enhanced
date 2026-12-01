@@ -81,6 +81,12 @@ internal data class OfficeProvisionRequest(
 internal data class OfficeProvisionResponse(val token: String? = null, val pluginUrl: String, val api: String, val profileName: String? = null)
 
 @Serializable
+internal data class OfficeAddonDto(val manifestUrl: String, val name: String? = null)
+
+@Serializable
+internal data class OfficeAddonsRequest(val addons: List<OfficeAddonDto>)
+
+@Serializable
 data class OfficeDevice(val id: String, val name: String, val platform: String? = null, val lastSeen: Long = 0L)
 
 @Serializable
@@ -180,6 +186,7 @@ object OfficeRelay {
     val endpoint: StateFlow<OfficeEndpoint?> = _endpoint.asStateFlow()
     private var discoveredAtMs = 0L
     private var discoveredForProfile = -1
+    private var lastUploadedAddons: String? = null
 
     private val _lastError = MutableStateFlow<String?>(null)
     val lastError: StateFlow<String?> = _lastError.asStateFlow()
@@ -194,6 +201,12 @@ object OfficeRelay {
             .launchIn(scope)
         AppForegroundMonitor.events()
             .onEach { visibility -> if (visibility == AppVisibility.Foreground) syncSoon() }
+            .launchIn(scope)
+        // The profile's add-ons let OFFICE find sources itself when a TV or computer sends a title.
+        com.nuvio.app.features.addons.AddonRepository.uiState
+            .map { state -> state.addons.filter { it.enabled }.map { it.manifestUrl }.sorted() }
+            .distinctUntilChanged()
+            .onEach { lastUploadedAddons = null; syncSoon() }
             .launchIn(scope)
         loopJob = scope.launch {
             while (true) {
@@ -271,6 +284,30 @@ object OfficeRelay {
         return endpoint
     }
 
+    /**
+     * Copies this profile's enabled add-ons (manifest URLs, which can include debrid keys) to OFFICE,
+     * which is the family's own machine on ZeroTier. OFFICE uses them only to find a source when a
+     * title is sent from another Nuvio app (TV, computer) through the OFFICE plugin.
+     */
+    private suspend fun uploadAddons(endpoint: OfficeEndpoint) {
+        val addons = com.nuvio.app.features.addons.AddonRepository.uiState.value.addons
+            .filter { it.enabled }
+            .map { OfficeAddonDto(it.manifestUrl, it.manifest?.name) }
+        val body = json.encodeToString(OfficeAddonsRequest.serializer(), OfficeAddonsRequest(addons))
+        val key = endpoint.api + body
+        if (key == lastUploadedAddons || addons.isEmpty()) return
+        val response = httpRequestRaw(
+            method = "PUT",
+            url = "${endpoint.api}/addons",
+            headers = mapOf("Content-Type" to "application/json"),
+            body = body,
+        )
+        if (response.status in 200..299) {
+            lastUploadedAddons = key
+            InAppLogger.info(TAG, "shared ${addons.size} add-on(s) with OFFICE")
+        }
+    }
+
     /** This profile's devices on OFFICE, for "where do you want it offline?". */
     suspend fun devices(): Result<List<OfficeDevice>> = runCatching {
         val endpoint = discover() ?: error("OFFICE is not reachable")
@@ -288,6 +325,7 @@ object OfficeRelay {
             val profile = ProfileRepository.activeProfileId
             runCatching {
                 val endpoint = discover() ?: return
+                uploadAddons(endpoint)
                 retryPendingCancels(endpoint)
                 submitPending(endpoint)
                 pullJobs(endpoint, profile)
