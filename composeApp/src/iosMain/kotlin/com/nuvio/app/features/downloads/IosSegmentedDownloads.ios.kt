@@ -354,6 +354,10 @@ internal class IosSegmentedDownloadsImpl : NSObject(), NSURLSessionDownloadDeleg
             record != null && record.isResumable -> resumeSegmented(record, request, callbacks)
             record?.segmentedState == SegmentedState.Disabled -> singleConnection(downloadId, request, callbacks)
             singleEngineKnows(downloadId, fileName) -> singleConnection(downloadId, request, callbacks)
+            SegmentedDownloadPlanner.isRelayedTorrent(
+                request.item.sourceUrl,
+                listOf(request.item.streamTitle, request.item.streamSubtitle),
+            ) -> singleConnection(downloadId, request, callbacks)
             else -> probe(downloadId, request, callbacks)
         }
     }

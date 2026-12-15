@@ -53,6 +53,17 @@ object SegmentedDownloadPlanner {
     /** Below this, a single connection finishes quickly enough that splitting is not worth it. */
     const val MIN_SEGMENTED_BYTES = 200L * 1000L * 1000L
 
+    private val seedersRegex = Regex("""(?:👥|👤|🌱|\bseeders?\b:?)\s?\d""", RegexOption.IGNORE_CASE)
+
+    /**
+     * Fork (firefountain): a torrent that a debrid add-on relays on demand (Deepbrid's `stream_magnet`
+     * links, sources listing seeders) serves each range only once the swarm delivers it. Measured:
+     * two of four parts sat at 0 bytes, holding back the whole file. Such sources use one connection.
+     */
+    fun isRelayedTorrent(sourceUrl: String, streamTexts: List<String?>): Boolean =
+        "stream_magnet" in sourceUrl.lowercase() ||
+            streamTexts.any { it != null && seedersRegex.containsMatchIn(it) }
+
     /** Whether a source with this probe result should be fetched in [SEGMENT_COUNT] parts. */
     fun shouldSegment(probe: SegmentProbeResult): Boolean {
         val total = probe.totalBytes ?: return false

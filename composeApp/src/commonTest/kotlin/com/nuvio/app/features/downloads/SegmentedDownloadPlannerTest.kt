@@ -83,4 +83,10 @@ class SegmentedDownloadPlannerTest {
         assertEquals(100L + 30L + 0L + 100L, SegmentedDownloadPlanner.aggregateProgress(spans, setOf(0, 3), mapOf(1 to 30L, 3 to 5L)))
         assertEquals(100L, SegmentedDownloadPlanner.aggregateProgress(spans, emptySet(), mapOf(0 to 500L)))
     }
+
+    @Test fun `relayed torrents are not split`() {
+        assertTrue(SegmentedDownloadPlanner.isRelayedTorrent("https://seed-1.example.test/stream_magnet?token=x", emptyList()))
+        assertTrue(SegmentedDownloadPlanner.isRelayedTorrent("https://cdn.example.test/f.mkv", listOf("Deepbrid", "⚡Premium | H.264 | 600.2 MB · 👥48")))
+        assertFalse(SegmentedDownloadPlanner.isRelayedTorrent("https://www.example.test/stremio/play/abc", listOf("Deepbrid 1080p", "⚡Premium / WEB-DL · 1.38 GB · MKV")))
+    }
 }
