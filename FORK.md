@@ -135,7 +135,7 @@ used by CI.
 | Branch | Purpose |
 |---|---|
 | `main` | the fork's stable branch (default). Releases are tagged here. Protected from force-pushes. |
-| `enhanced` | untouched mirror of upstream `enhanced`, fast-forwarded by the sync workflow |
+| `enhanced` | untouched mirror of upstream `enhanced`, fast-forwarded by the sync workflow when it can (see *Syncing upstream*) |
 | `upstream-sync/<sha>` | created by the sync workflow: `main` + merged upstream, reviewed through a PR |
 | `fix/…`, `feat/…` | fork work, merged into `main` through PRs |
 
@@ -147,8 +147,18 @@ fork's workflows are prefixed `fork-`.
 Automatic: **Fork upstream sync** runs daily. If upstream has new commits it merges them into
 `upstream-sync/<sha>` (a merge commit — upstream history and authorship are preserved), resets
 `FORK_REVISION` to 1 if the upstream build number changed, opens a PR into `main` listing upstream commits
-and any fork-patched files the merge touched, and starts the tests. On conflicts it opens an issue listing
-the files instead. Nothing reaches `main` without you merging the PR.
+and any fork-patched files the merge touched, and starts the tests. On conflicts it writes the conflicting
+files to the run summary (and opens an issue when this repository has Issues enabled) and fails, so the
+red run is the signal. Nothing reaches `main` without you merging the PR.
+
+Two things the workflow deliberately does not do, because `GITHUB_TOKEN` cannot be granted the `workflows`
+permission and therefore may not push anything under `.github/workflows`:
+
+* **Upstream's workflow changes are dropped from the merge.** They are issue-triage bots this fork does not
+  run; take one by hand if it ever matters.
+* **The `enhanced` mirror is not fast-forwarded** when upstream's new commits touch workflow files; the run
+  warns and carries on. The sync itself reads `upstream/enhanced` from the remote, so it is unaffected. To
+  keep the mirror byte-exact, give the workflow a PAT with the `workflow` scope instead of `GITHUB_TOKEN`.
 
 Manual:
 
