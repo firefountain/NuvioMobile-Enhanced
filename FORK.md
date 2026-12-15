@@ -149,7 +149,9 @@ Automatic: **Fork upstream sync** runs daily. If upstream has new commits it mer
 `FORK_REVISION` to 1 if the upstream build number changed, opens a PR into `main` listing upstream commits
 and any fork-patched files the merge touched, and starts the tests. On conflicts it writes the conflicting
 files to the run summary (and opens an issue when this repository has Issues enabled) and fails, so the
-red run is the signal. Nothing reaches `main` without you merging the PR.
+red run is the signal. Nothing reaches `main` without you merging the PR. If a run pushed the branch but
+could not open the PR, the next run opens it. Every `gh` call is pinned with `GH_REPO`: with an
+`upstream` remote present, `gh` in a fork otherwise targets the parent repository.
 
 Two things the workflow deliberately does not do, because `GITHUB_TOKEN` cannot be granted the `workflows`
 permission and therefore may not push anything under `.github/workflows`:
@@ -157,7 +159,7 @@ permission and therefore may not push anything under `.github/workflows`:
 * **Upstream's workflow changes are dropped from the merge.** They are issue-triage bots this fork does not
   run; take one by hand if it ever matters.
 * **The `enhanced` mirror is not fast-forwarded** when upstream's new commits touch workflow files; the run
-  warns and carries on. The sync itself reads `upstream/enhanced` from the remote, so it is unaffected. To
+  logs a notice and carries on. The sync itself reads `upstream/enhanced` from the remote, so it is unaffected. To
   keep the mirror byte-exact, give the workflow a PAT with the `workflow` scope instead of `GITHUB_TOKEN`.
 
 Manual:
