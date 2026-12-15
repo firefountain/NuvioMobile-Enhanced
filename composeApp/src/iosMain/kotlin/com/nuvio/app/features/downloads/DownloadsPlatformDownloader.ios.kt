@@ -105,7 +105,8 @@ fun handleDownloadsBackgroundEvents(
     completionHandler: () -> Unit,
 ) {
     backgroundSessionCompletionHandlers[identifier] = completionHandler
-    IosBackgroundDownloads.bootstrap()
+    // Fork (firefountain): multi-connection parts run in their own background session.
+    if (identifier == SEGMENT_SESSION_IDENTIFIER) IosSegmentedDownloads.bootstrap() else IosBackgroundDownloads.bootstrap()
 }
 
 /**
@@ -115,6 +116,7 @@ fun handleDownloadsBackgroundEvents(
  */
 fun startDownloadsBackgroundSession() {
     IosBackgroundDownloads.bootstrap()
+    IosSegmentedDownloads.bootstrap()
 }
 
 fun pauseDownloadsForAppBackground() {
@@ -162,7 +164,9 @@ internal actual object DownloadsPlatformDownloader {
         if (legacyDownloadsEnabled() || request.item.torrentSource != null) {
             return startLegacyDownload(request, onProgress, onSuccess, onFailure)
         }
-        IosBackgroundDownloads.start(
+        // Fork (firefountain): large files whose server serves byte ranges download over several
+        // connections; everything else is handed on to IosBackgroundDownloads unchanged.
+        IosSegmentedDownloads.start(
             downloadId = request.item.id,
             request = request,
             callbacks = DownloadCallbacks(onProgress, onSuccess, onFailure),
@@ -197,6 +201,7 @@ internal actual object DownloadsPlatformDownloader {
                 }
         }
         IosBackgroundDownloads.noteRestoredStatus(item.id, item.status)
+        IosSegmentedDownloads.noteRestoredStatus(item.id, item.status)
         return if (item.status == DownloadStatus.Downloading) {
             item.copy(errorMessage = null, transfer = item.transfer.copy(phase = DownloadPhase.Resuming.name))
         } else {
@@ -229,6 +234,7 @@ internal actual object DownloadsPlatformDownloader {
                 DownloadSubtitleStorage(uri).remove()
             }
             IosBackgroundDownloads.discard(destinationFileName)
+            IosSegmentedDownloads.discard(destinationFileName)
             removePathIfExists("$destinationPath.part")
         }
 
@@ -274,7 +280,7 @@ private class IosDownloadsTaskHandle(
 ) : DownloadsTaskHandle {
     override fun cancel() {
         cancelDownloadSubtitles(downloadId)
-        IosBackgroundDownloads.cancel(downloadId)
+        if (!IosSegmentedDownloads.cancel(downloadId)) IosBackgroundDownloads.cancel(downloadId)
     }
 }
 
