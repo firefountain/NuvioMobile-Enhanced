@@ -64,6 +64,14 @@ internal fun PlaybackInterfaceSettings(
                 )
                 SettingsGroupDivider(isTablet = isTablet)
                 SettingsSwitchRow(
+                    title = stringResource(Res.string.settings_playback_avoid_display_cutout),
+                    description = stringResource(Res.string.settings_playback_avoid_display_cutout_description),
+                    checked = settings.avoidDisplayCutout,
+                    isTablet = isTablet,
+                    onCheckedChange = PlayerSettingsRepository::setAvoidDisplayCutout,
+                )
+                SettingsGroupDivider(isTablet = isTablet)
+                SettingsSwitchRow(
                     title = stringResource(Res.string.settings_playback_show_skip_buttons),
                     description = stringResource(Res.string.settings_playback_show_skip_buttons_description),
                     checked = settings.showSkipButtons,
@@ -196,6 +204,15 @@ internal fun PlaybackInterfaceSettings(
                         onCheckedChange = PlayerSettingsRepository::setSwipeToSeekEnabled,
                     )
                 }
+                SettingsGroupDivider(isTablet = isTablet)
+                SettingsSwitchRow(
+                    title = stringResource(Res.string.settings_playback_remember_brightness),
+                    description = stringResource(Res.string.settings_playback_remember_brightness_description),
+                    checked = settings.rememberBrightness,
+                    enabled = !settings.externalPlayerEnabled,
+                    isTablet = isTablet,
+                    onCheckedChange = PlayerSettingsRepository::setRememberBrightness,
+                )
                 SettingsGroupDivider(isTablet = isTablet)
                 SettingsSwitchRow(
                     title = stringResource(Res.string.settings_playback_hold_to_speed),

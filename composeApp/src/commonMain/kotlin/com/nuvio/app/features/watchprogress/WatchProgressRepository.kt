@@ -1,5 +1,6 @@
 package com.nuvio.app.features.watchprogress
 
+import com.nuvio.app.core.memory.PlaybackActivity
 import com.nuvio.app.features.watching.sync.isNuvioSyncEligible
 import co.touchlab.kermit.Logger
 import com.nuvio.app.core.auth.AuthRepository
@@ -1155,6 +1156,7 @@ object WatchProgressRepository {
         key: WatchProgressMetadataKey,
         entries: List<WatchProgressEntry>,
     ): RemoteMetadataResolutionResult {
+        PlaybackActivity.awaitIdle()
         var meta: MetaDetails? = null
         for (attempt in 1..WATCH_PROGRESS_METADATA_FETCH_ATTEMPTS) {
             if (attempt > 1) {
@@ -1427,6 +1429,13 @@ object WatchProgressRepository {
 
         if (entry.parentMetaType.equals("series", ignoreCase = true)) {
             ContinueWatchingPreferencesRepository.removeDismissedNextUpKeysForContent(entry.parentMetaId)
+        }
+
+        if (syncRemote && progressProvider == null && entry.isCompleted && entry.durationMs <= 0L) {
+            // No duration to sync (MX Player completion): record it like "Mark as watched".
+            clearProgress(videoId = entry.videoId, parentMetaId = entry.parentMetaId)
+            WatchingActions.onProgressEntryUpdated(entry)
+            return
         }
 
         upsertLocalEntry(entry)
@@ -1841,6 +1850,8 @@ object WatchProgressRepository {
     fun isDroppedShow(contentId: String): Boolean {
         return activeProgressProvider()?.isHiddenFromProgress(contentId) == true
     }
+
+    fun showIdSiblings(): Map<String, Set<String>> = activeProgressProvider()?.showIdSiblings().orEmpty()
 
     fun activeProviderOwnsCompletedHistoryProjection(): Boolean =
         activeProgressProvider()?.ownsCompletedHistoryProjection == true

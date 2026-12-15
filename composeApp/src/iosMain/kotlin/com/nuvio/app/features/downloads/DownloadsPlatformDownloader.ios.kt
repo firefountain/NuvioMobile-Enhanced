@@ -63,6 +63,9 @@ import platform.posix.fwrite
 private const val TAG = "Downloads/iOS"
 private const val DOWNLOAD_RESOURCE_TIMEOUT_SECONDS = 24.0 * 60.0 * 60.0
 private const val LEGACY_DOWNLOAD_REQUEST_TIMEOUT_SECONDS = 60.0
+// A torrent stream can legitimately go quiet while the engine waits for pieces, so it gets longer
+// than an HTTP source before the request is considered dead.
+private const val TORRENT_DOWNLOAD_REQUEST_TIMEOUT_SECONDS = 5.0 * 60.0
 
 internal val backgroundSessionCompletionHandlers = mutableMapOf<String, () -> Unit>()
 
@@ -122,7 +125,9 @@ fun pauseDownloadsForAppBackground() {
 
 private fun legacyDownloadsEnabled(): Boolean {
     DownloadsSettingsRepository.ensureLoaded()
-    return DownloadsSettingsRepository.legacyDownloads.value
+    // Upstream renamed this switch (legacyDownloads -> backgroundDownloads, inverted): off means
+    // "download in-app", which is what this fork's legacy path does.
+    return !DownloadsSettingsRepository.backgroundDownloads.value
 }
 
 @OptIn(ExperimentalForeignApi::class)
@@ -142,7 +147,10 @@ internal actual object DownloadsPlatformDownloader {
         onQueued: () -> Unit,
     ): DownloadsTaskHandle {
         prepareDownloadSubtitles(request.item.id, request)
-        if (legacyDownloadsEnabled()) {
+        // Torrent streams are served by the in-app P2P engine, which the background session cannot
+        // reach: it transfers out of process and keeps running while the app is suspended, with no
+        // engine to read from. Those downloads therefore always run in-app, as upstream does.
+        if (legacyDownloadsEnabled() || request.item.torrentSource != null) {
             return startLegacyDownload(request, onProgress, onSuccess, onFailure)
         }
         IosBackgroundDownloads.start(
@@ -496,7 +504,7 @@ internal fun peekResumeData(fileName: String): Pair<NSData, Boolean>? {
 
 private val legacyRetryPolicy = DownloadRetryPolicy()
 
-private class LegacyAttemptFailure(val kind: DownloadFailureKind, message: String) : IllegalStateException(message)
+internal class LegacyAttemptFailure(val kind: DownloadFailureKind, message: String) : IllegalStateException(message)
 
 @OptIn(ExperimentalForeignApi::class)
 private fun startLegacyDownload(
@@ -534,70 +542,87 @@ private fun startLegacyDownload(
 
             var attempt = 0
             var restartReason: String? = null
-            while (true) {
-                val partialBytes = fileSizeOrNull(tempPath)?.coerceAtLeast(0L) ?: 0L
-                val validators = IosTransferJournal.load(downloadId)?.validators
-                if (partialBytes > 0L && validators?.canValidateResume != true) {
-                    restartReason = "the partial file cannot be verified against the server"
-                    InAppLogger.warn(TAG, "$downloadId: $restartReason; starting from the beginning")
-                    removePathIfExists(tempPath)
-                    reportTransfer(downloadId) { it.copy(restartReason = restartReason) }
-                }
-                val resumeFrom = fileSizeOrNull(tempPath)?.coerceAtLeast(0L) ?: 0L
-                reportPhase(downloadId, if (resumeFrom > 0L) DownloadPhase.Resuming else DownloadPhase.Starting)
-                val outcome = runCatching {
-                    performLegacyDownloadRequest(
-                        downloadId = downloadId,
-                        request = request,
-                        resumeFromBytes = resumeFrom,
-                        validators = validators.takeIf { resumeFrom > 0L },
-                        tempPath = tempPath,
-                        handle = handle,
-                        onProgress = onProgress,
-                    )
-                }
-                val result = outcome.getOrNull()
-                val httpFailure = (result?.decision as? RangeResumeDecision.HttpFailure)?.let { failure ->
-                    val kind = DownloadFailureClassifier.fromHttpStatus(failure.statusCode) ?: DownloadFailureKind.Unknown
-                    LegacyAttemptFailure(kind, getString(Res.string.network_request_failed_http, failure.statusCode))
-                }
-                if (result != null && httpFailure == null) {
-                    when (val decision = result.decision) {
-                        is RangeResumeDecision.Discard -> {
-                            removePathIfExists(tempPath)
-                            restartReason = decision.reason
-                            InAppLogger.warn(TAG, "$downloadId: ${decision.reason}; starting from the beginning")
-                            reportTransfer(downloadId) { it.copy(restartReason = decision.reason) }
-                            attempt += 1
-                            if (attempt > legacyRetryPolicy.maxAttempts) error(decision.reason)
-                            continue
-                        }
-                        is RangeResumeDecision.HttpFailure -> Unit // handled below with the retry policy
-                        is RangeResumeDecision.ReplaceWithFullBody -> if (resumeFrom > 0L) {
-                            restartReason = decision.reason
-                            reportTransfer(downloadId) { it.copy(restartReason = decision.reason) }
-                        }
-                        RangeResumeDecision.Append, RangeResumeDecision.AlreadyComplete -> Unit
+            // The URL can differ per attempt: for a torrent the engine hands out a fresh local
+            // stream URL every time it is opened, so the loop takes the request to use.
+            suspend fun runAttempts(effectiveRequest: DownloadPlatformRequest) {
+                while (true) {
+                    val partialBytes = fileSizeOrNull(tempPath)?.coerceAtLeast(0L) ?: 0L
+                    val validators = IosTransferJournal.load(downloadId)?.validators
+                    if (partialBytes > 0L && validators?.canValidateResume != true) {
+                        restartReason = "the partial file cannot be verified against the server"
+                        InAppLogger.warn(TAG, "$downloadId: $restartReason; starting from the beginning")
+                        removePathIfExists(tempPath)
+                        reportTransfer(downloadId) { it.copy(restartReason = restartReason) }
                     }
-                    break
+                    val resumeFrom = fileSizeOrNull(tempPath)?.coerceAtLeast(0L) ?: 0L
+                    reportPhase(downloadId, if (resumeFrom > 0L) DownloadPhase.Resuming else DownloadPhase.Starting)
+                    val outcome = runCatching {
+                        performLegacyDownloadRequest(
+                            downloadId = downloadId,
+                            request = effectiveRequest,
+                            resumeFromBytes = resumeFrom,
+                            validators = validators.takeIf { resumeFrom > 0L },
+                            tempPath = tempPath,
+                            handle = handle,
+                            onProgress = onProgress,
+                        )
+                    }
+                    val result = outcome.getOrNull()
+                    val httpFailure = (result?.decision as? RangeResumeDecision.HttpFailure)?.let { failure ->
+                        val kind = DownloadFailureClassifier.fromHttpStatus(failure.statusCode) ?: DownloadFailureKind.Unknown
+                        LegacyAttemptFailure(kind, getString(Res.string.network_request_failed_http, failure.statusCode))
+                    }
+                    if (result != null && httpFailure == null) {
+                        when (val decision = result.decision) {
+                            is RangeResumeDecision.Discard -> {
+                                removePathIfExists(tempPath)
+                                restartReason = decision.reason
+                                InAppLogger.warn(TAG, "$downloadId: ${decision.reason}; starting from the beginning")
+                                reportTransfer(downloadId) { it.copy(restartReason = decision.reason) }
+                                attempt += 1
+                                if (attempt > legacyRetryPolicy.maxAttempts) error(decision.reason)
+                                continue
+                            }
+                            is RangeResumeDecision.HttpFailure -> Unit // handled below with the retry policy
+                            is RangeResumeDecision.ReplaceWithFullBody -> if (resumeFrom > 0L) {
+                                restartReason = decision.reason
+                                reportTransfer(downloadId) { it.copy(restartReason = decision.reason) }
+                            }
+                            RangeResumeDecision.Append, RangeResumeDecision.AlreadyComplete -> Unit
+                        }
+                        break
+                    }
+                    val error = httpFailure ?: outcome.exceptionOrNull()!!
+                    if (error is CancellationException) throw error
+                    val kind = (error as? LegacyAttemptFailure)?.kind ?: DownloadFailureKind.Unknown
+                    attempt += 1
+                    if (!legacyRetryPolicy.shouldRetry(attempt, kind)) throw error
+                    val wait = legacyRetryPolicy.delayMs(attempt)
+                    InAppLogger.warn(TAG, "$downloadId legacy attempt failed (${error.message}); retry $attempt in ${wait / 1000}s")
+                    reportTransfer(downloadId) {
+                        it.copy(
+                            phase = DownloadPhase.Retrying.name,
+                            retryAttempt = attempt,
+                            maxRetryAttempts = legacyRetryPolicy.maxAttempts,
+                            nextRetryAtEpochMs = DownloadsClock.nowEpochMs() + wait,
+                            lastError = error.message,
+                        )
+                    }
+                    delay(wait)
                 }
-                val error = httpFailure ?: outcome.exceptionOrNull()!!
-                if (error is CancellationException) throw error
-                val kind = (error as? LegacyAttemptFailure)?.kind ?: DownloadFailureKind.Unknown
-                attempt += 1
-                if (!legacyRetryPolicy.shouldRetry(attempt, kind)) throw error
-                val wait = legacyRetryPolicy.delayMs(attempt)
-                InAppLogger.warn(TAG, "$downloadId legacy attempt failed (${error.message}); retry $attempt in ${wait / 1000}s")
-                reportTransfer(downloadId) {
-                    it.copy(
-                        phase = DownloadPhase.Retrying.name,
-                        retryAttempt = attempt,
-                        maxRetryAttempts = legacyRetryPolicy.maxAttempts,
-                        nextRetryAtEpochMs = DownloadsClock.nowEpochMs() + wait,
-                        lastError = error.message,
-                    )
+            }
+
+            val torrentSource = request.item.torrentSource
+            if (torrentSource == null) {
+                runAttempts(request)
+            } else {
+                transferFromTorrentStream(
+                    item = request.item,
+                    source = torrentSource,
+                    partialBytes = { fileSizeOrNull(tempPath) ?: 0L },
+                ) { streamUrl ->
+                    runAttempts(DownloadPlatformRequest(request.item.copy(sourceUrl = streamUrl, sourceHeaders = emptyMap())))
                 }
-                delay(wait)
             }
 
             removePathIfExists(destinationPath)
@@ -652,13 +677,13 @@ private class LegacyDownloadsTaskHandle(
     }
 }
 
-private data class LegacyDownloadResult(
+internal data class LegacyDownloadResult(
     val statusCode: Int,
     val decision: RangeResumeDecision,
 )
 
 @OptIn(ExperimentalForeignApi::class)
-private class LegacyDownloadDelegate(
+internal class LegacyDownloadDelegate(
     private val downloadId: String,
     private val resumeFromBytes: Long,
     private val storedValidators: ResourceValidators?,
@@ -672,6 +697,10 @@ private class LegacyDownloadDelegate(
     private var startingBytesForResponse = 0L
     private var bytesWrittenForResponse = 0L
     private var totalBytesForResponse: Long? = null
+    /** Whole-file size as Content-Range states it; Content-Length only covers the chunk. */
+    private var rangeTotalBytes: Long? = null
+    /** False for a response whose body we refuse (416, HTTP error, changed file). */
+    private var writingBody = false
     private var lastProgressTimestampSeconds = 0.0
 
     suspend fun awaitCompletion(): LegacyDownloadResult = completion.await()
@@ -702,7 +731,8 @@ private class LegacyDownloadDelegate(
         if (decision is RangeResumeDecision.ReplaceWithFullBody || append) {
             startingBytesForResponse = if (append) resumeFromBytes else 0L
             bytesWrittenForResponse = 0L
-            totalBytesForResponse = ContentRange.parse(contentRange)?.total
+            rangeTotalBytes = ContentRange.parse(contentRange)?.total
+            totalBytesForResponse = rangeTotalBytes
                 ?: contentLength?.let { startingBytesForResponse + it }
             if (!append) {
                 // Validators for this exact response, so a later resume can prove it is the same file.
@@ -719,6 +749,7 @@ private class LegacyDownloadDelegate(
                 fileError = IllegalStateException(runBlocking { getString(Res.string.downloads_error_open_partial_file_failed) })
                 null
             }
+            writingBody = outputFile != null
             reportPhase(downloadId, DownloadPhase.Downloading)
             reportProgress(startingBytesForResponse, totalBytesForResponse, force = true)
             completionHandler(1L) // allow
@@ -734,6 +765,10 @@ private class LegacyDownloadDelegate(
         didReceiveData: NSData,
     ) {
         if (fileError != null) return
+        // A refused response (416, an HTTP error, a changed file) is cancelled, but iOS can still
+        // hand over bytes it had already buffered. Dropping them keeps the status as the outcome
+        // instead of turning it into a file error, which would never be retried.
+        if (!writingBody) return
 
         val file = outputFile ?: run {
             fileError = IllegalStateException(runBlocking { getString(Res.string.downloads_error_partial_file_not_open) })
@@ -781,6 +816,39 @@ private class LegacyDownloadDelegate(
             return
         }
 
+        // A body that stops short of what the response promised must not count as finished: the
+        // partial file is kept and the retry resumes from it. (Upstream audit of resumed iOS
+        // downloads completing while incomplete, ported onto this engine.)
+        val written = startingBytesForResponse + bytesWrittenForResponse
+        if (decided?.decision == RangeResumeDecision.Append) {
+            // Content-Length covers this chunk only, so the whole-file size has to come from
+            // Content-Range. Without it the file cannot be shown to be complete.
+            val expected = rangeTotalBytes
+            if (expected == null) {
+                completion.completeExceptionally(
+                    LegacyAttemptFailure(
+                        DownloadFailureKind.Network,
+                        "the resumed response did not say how large the file is, so it cannot be verified",
+                    ),
+                )
+                return
+            }
+            if (written < expected) {
+                completion.completeExceptionally(
+                    LegacyAttemptFailure(DownloadFailureKind.Network, "incomplete response: $written of $expected bytes"),
+                )
+                return
+            }
+        } else if (decided?.decision is RangeResumeDecision.ReplaceWithFullBody) {
+            val expected = totalBytesForResponse
+            if (expected != null && written < expected) {
+                completion.completeExceptionally(
+                    LegacyAttemptFailure(DownloadFailureKind.Network, "incomplete response: $written of $expected bytes"),
+                )
+                return
+            }
+        }
+
         completion.complete(decided ?: LegacyDownloadResult(200, RangeResumeDecision.ReplaceWithFullBody("full response")))
     }
 
@@ -813,8 +881,13 @@ private suspend fun performLegacyDownloadRequest(
     handle: LegacyDownloadsTaskHandle,
     onProgress: (downloadedBytes: Long, totalBytes: Long?) -> Unit,
 ): LegacyDownloadResult {
+    val requestTimeoutSeconds = if (request.item.torrentSource != null) {
+        TORRENT_DOWNLOAD_REQUEST_TIMEOUT_SECONDS
+    } else {
+        LEGACY_DOWNLOAD_REQUEST_TIMEOUT_SECONDS
+    }
     val nativeRequest = buildDownloadRequest(request, resumeFromBytes.takeIf { it > 0L }, validators?.ifRangeValue())
-    nativeRequest.setTimeoutInterval(LEGACY_DOWNLOAD_REQUEST_TIMEOUT_SECONDS)
+    nativeRequest.setTimeoutInterval(requestTimeoutSeconds)
 
     val delegate = LegacyDownloadDelegate(
         downloadId = downloadId,
@@ -824,7 +897,7 @@ private suspend fun performLegacyDownloadRequest(
         onProgress = onProgress,
     )
     val configuration = NSURLSessionConfiguration.defaultSessionConfiguration().apply {
-        timeoutIntervalForRequest = LEGACY_DOWNLOAD_REQUEST_TIMEOUT_SECONDS
+        timeoutIntervalForRequest = requestTimeoutSeconds
         timeoutIntervalForResource = DOWNLOAD_RESOURCE_TIMEOUT_SECONDS
         waitsForConnectivity = true
     }

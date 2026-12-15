@@ -177,9 +177,25 @@ iOS-specific scheduling the app cannot override (documented, not "fixed"):
   then hop to main; progress throttled on the delegate queue to 2 Hz per download; Live Activity
   progress-only updates at most every 2 s.
 
-## Legacy mode
+## In-app mode (upstream's "legacy" switch)
 
-Upstream's "Legacy Download" switch (needed for some TrollStore setups where moving files out of the
-system temp folder fails) is kept. It now stores validators, resumes with `Range` + `If-Range`, validates
-206/200/416 like the background path, retries with backoff and no longer `fflush`es every chunk. Legacy
+The in-app transfer path is kept, for TrollStore setups where moving files out of the system temp folder
+fails and for torrent downloads. It stores validators, resumes with `Range` + `If-Range`, validates
+206/200/416 like the background path, retries with backoff and no longer `fflush`es every chunk. In-app
 transfers still stop when iOS suspends the app (it pauses them on backgrounding, as upstream did).
+
+Since the sync of upstream `641e0c9d92` the switch is upstream's **Continue downloads in background**
+(`ios_background_downloads`), which is the same choice with the opposite polarity: off = download in-app.
+The fork defaults it to **on**; upstream defaults it to off. Two kinds of download always run in-app,
+whatever the switch says:
+
+* **Torrents.** The stream comes from the in-app P2P engine, which the out-of-process background session
+  cannot reach — it keeps transferring while the app is suspended, with no engine to read from. Their
+  requests also get 5 minutes rather than 60 seconds, because a torrent stream goes quiet while the engine
+  waits for pieces.
+
+A resumed in-app transfer is only called finished when the bytes on disk reach the size `Content-Range`
+states. `Content-Length` is not enough: on a resumed request it covers the chunk, not the file, so a
+response that stops early used to be finalised as a complete (truncated) video. A refused response's body
+(416, an HTTP error, a changed file) is dropped rather than treated as a file error, so the status decides
+the outcome and the transfer stays retryable.
