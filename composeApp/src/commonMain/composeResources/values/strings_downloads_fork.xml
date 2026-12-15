@@ -30,4 +30,6 @@
     <string name="downloads_fork_max_size_1gb">1 GB</string>
     <string name="downloads_fork_max_size_2gb">2 GB</string>
     <string name="downloads_fork_over_size_limit">Nothing under %1$s; picked the smallest</string>
+    <string name="downloads_fork_stalled_switching">No data from this source for %1$d min. Trying another source…</string>
+    <string name="downloads_fork_stalled_no_alternative">No data from this source for %1$d min, and no other source was found. Retry later or pick one.</string>
 </resources>

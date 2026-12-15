@@ -56,6 +56,7 @@ object DownloadsRepository {
         if (isObservingInputs) return
         isObservingInputs = true
         OfficeRelay.start()
+        DownloadStallWatch.start(scope) // Fork (firefountain)
         var lastAllowMobile: Boolean? = null
         combine(DownloadsSettingsRepository.concurrencyLimits, DownloadsSettingsRepository.allowMobileDataDownloads, DownloadNetworkGuard.transportState) { limits, allowMobile, _ ->
             Triple(limits, allowMobile, isDownloadNetworkAllowed())
@@ -100,6 +101,7 @@ object DownloadsRepository {
      * Unfinished records for every profile are removed by the platform storage wipe.
      */
     fun clearLocalState() {
+        DownloadStallWatch.reset() // Fork (firefountain)
         activeHandles.values.forEach(DownloadsTaskHandle::cancel)
         activeHandles.clear()
         lastProgressPersistAt.clear()
@@ -612,11 +614,13 @@ object DownloadsRepository {
 
     private fun startDownload(item: DownloadItem) {
         val request = DownloadPlatformRequest(item)
+        DownloadStallWatch.started(item.id, item.downloadedBytes) // Fork (firefountain)
 
         val handle = DownloadsPlatformDownloader.start(
             request = request,
             onProgress = { downloadedBytes, totalBytes ->
                 scope.launch {
+                    DownloadStallWatch.progressed(item.id, downloadedBytes) // Fork (firefountain)
                     mutateItem(item.id) { current ->
                         if (current.status != DownloadStatus.Downloading) {
                             current
@@ -719,6 +723,26 @@ object DownloadsRepository {
             val item = updated.firstOrNull { it.id == downloadId }
             if (item == null || item.status != DownloadStatus.Downloading || shouldPersistProgress(item)) persist()
         }
+    }
+
+    /**
+     * Fork (firefountain): stops a download that [DownloadStallWatch] found receiving nothing and
+     * marks it failed with [message], freeing its slot. Updates only the message when it already failed.
+     */
+    internal fun abandonStalledDownload(downloadId: String, message: String) {
+        val item = _uiState.value.items.firstOrNull { it.id == downloadId } ?: return
+        if (item.status != DownloadStatus.Downloading && item.status != DownloadStatus.Failed) return
+        if (item.status == DownloadStatus.Downloading) dropHandle(downloadId)?.cancel()
+        mutateItem(downloadId) { current ->
+            current.copy(
+                status = DownloadStatus.Failed,
+                errorMessage = message,
+                updatedAtEpochMs = DownloadsClock.nowEpochMs(),
+                transfer = current.transfer.copy(phase = DownloadPhase.Failed.name, nextRetryAtEpochMs = null, lastError = message),
+            )
+        }
+        persist()
+        advanceDownloadQueue()
     }
 
     // ------------------------------------------------------------------ Fork (firefountain): OFFICE
@@ -927,6 +951,7 @@ object DownloadsRepository {
     /** Forgets a transfer's handle and its progress-save timestamp. */
     private fun dropHandle(downloadId: String): DownloadsTaskHandle? {
         lastProgressPersistAt.remove(downloadId)
+        DownloadStallWatch.forget(downloadId) // Fork (firefountain)
         return activeHandles.remove(downloadId)
     }
 

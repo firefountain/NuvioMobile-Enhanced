@@ -28,6 +28,13 @@ internal data class StreamSelectionResult(
  * Fork (firefountain): with a size limit, the same rules run over the streams whose known size fits
  * it, so a small 720p is chosen over a 1 GB 1080p. When nothing fits, the smallest stream of known
  * size is taken and the result says so.
+ *
+ * Fork (firefountain): sources are also ranked by how reliably they deliver. A file the debrid
+ * service already holds (a Usenet link, or one its availability check reports cached) comes first,
+ * then torrents relayed on demand by seeder count. A torrent with almost no seeders is only used
+ * when nothing else exists: the relay waits for the swarm, so such a download can sit for hours
+ * without a byte. The size limit still comes first: a fitting healthy torrent beats an oversized
+ * Usenet file.
  */
 internal object StreamSourcePrefillSelector {
 
@@ -52,17 +59,64 @@ internal object StreamSourcePrefillSelector {
                     stream = stream,
                     facts = DebridStreamMetadata.facts(stream, DebridStreamPreferences()),
                     size = sizeBytes(stream),
+                    reliability = reliability(stream),
                 )
             }
+        // Dead torrents only when nothing else can be downloaded.
+        val usable = candidates.filter { it.reliability != SourceReliability.DeadTorrent }.ifEmpty { candidates }
+        val tiers = SourceReliability.entries.map { tier -> usable.filter { it.reliability == tier } }
 
         val preferred = preferredResolution.resolution
         if (maxSizeBytes != null) {
-            val fitting = candidates.filter { it.size != null && it.size <= maxSizeBytes }
-            pick(fitting, preferred)?.let { return it.toResult() }
-            val smallestKnown = candidates.filter { it.size != null }.minWithOrNull(smallestFirst)
+            for (tier in tiers) {
+                val fitting = tier.filter { it.size != null && it.size <= maxSizeBytes }
+                pick(fitting, preferred)?.let { return it.toResult() }
+            }
+            // Over the limit anyway: the smallest file wins, reliability breaks ties.
+            val smallestKnown = usable.filter { it.size != null }.minWithOrNull(
+                compareBy<Candidate> { it.size }.thenBy { it.reliability }.thenBy { it.index },
+            )
             if (smallestKnown != null) return smallestKnown.toResult(exceedsSizeLimit = true)
         }
-        return pick(candidates, preferred)?.toResult()
+        return tiers.firstNotNullOfOrNull { pick(it, preferred) }?.toResult()
+    }
+
+    /** How dependably a source delivers its bytes; declaration order is preference order. */
+    internal enum class SourceReliability { Held, HealthyTorrent, WeakTorrent, DeadTorrent }
+
+    private const val HEALTHY_SEEDERS = 10
+    private const val WEAK_SEEDERS = 3
+
+    internal fun reliability(stream: StreamItem): SourceReliability {
+        val cacheState = stream.debridCacheStatus?.state
+        if (cacheState == StreamDebridCacheState.CACHED) return SourceReliability.Held
+        // Add-ons that list the swarm next to a debrid-cached link mark the link "[RD+]", "[AD+]"...
+        val texts = listOfNotNull(stream.name, stream.title, stream.description)
+        if (texts.any { cachedMarkerRegex.containsMatchIn(it) }) return SourceReliability.Held
+        val seeders = seedersFromText(stream)
+        val group = stream.behaviorHints.bingeGroup.orEmpty().lowercase()
+        val url = stream.url.orEmpty().lowercase()
+        val isRelayedTorrent = seeders != null ||
+            cacheState == StreamDebridCacheState.NOT_CACHED ||
+            "torrent" in group ||
+            "stream_magnet" in url
+        return when {
+            !isRelayedTorrent -> SourceReliability.Held
+            seeders == null -> SourceReliability.WeakTorrent
+            seeders >= HEALTHY_SEEDERS -> SourceReliability.HealthyTorrent
+            seeders >= WEAK_SEEDERS -> SourceReliability.WeakTorrent
+            else -> SourceReliability.DeadTorrent
+        }
+    }
+
+    private val cachedMarkerRegex = Regex("""\[[A-Z]{2,3}\+]""")
+
+    // "👥 48", "👤 12", "🌱 7" or "Seeders: 30", as stream add-ons write them.
+    private val seedersRegex = Regex("""(?:👥|👤|🌱|\bseeders?\b:?)\s?(\d{1,6})""", RegexOption.IGNORE_CASE)
+
+    internal fun seedersFromText(stream: StreamItem): Int? {
+        val text = listOfNotNull(stream.title, stream.description, stream.name).joinToString("\n")
+        return seedersRegex.find(text)?.groupValues?.get(1)?.toIntOrNull()
     }
 
     private fun pick(candidates: List<Candidate>, preferred: Int): Candidate? =
@@ -88,6 +142,7 @@ internal object StreamSourcePrefillSelector {
         val stream: StreamItem,
         val facts: DebridStreamFacts,
         val size: Long?,
+        val reliability: SourceReliability,
     ) {
         val resolution: Int get() = facts.resolution.value
     }

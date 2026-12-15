@@ -107,4 +107,81 @@ class StreamSourcePrefillSelectorTest {
         val result = StreamSourcePrefillSelector.selectForBatch(streams, DownloadPreferredResolution.P1080, 600_000_000)
         assertEquals(380_000_000L, result?.sizeBytes)
     }
+
+    // Fork (firefountain): source reliability. Shapes follow Deepbrid's add-on: Usenet links carry no
+    // seeder count, torrents relayed on demand show "👥 N".
+
+    private fun usenet(name: String, size: Long) = StreamItem(
+        name = name,
+        title = "⚡Premium / WEB-DL · H.264",
+        url = "https://www.example.test/stremio/play/${name.replace(' ', '-')}",
+        addonName = "Deepbrid",
+        addonId = "deepbrid",
+        behaviorHints = StreamBehaviorHints(bingeGroup = "deepbrid-usenet-tt1-720p", videoSize = size),
+    )
+
+    private fun relayedTorrent(name: String, size: Long, seeders: Int) = StreamItem(
+        name = name,
+        title = "⚡Premium / H.264 / 👥$seeders",
+        url = "https://seed-1.example.test/stream_magnet?token=${name.replace(' ', '-')}",
+        addonName = "Deepbrid",
+        addonId = "deepbrid",
+        behaviorHints = StreamBehaviorHints(bingeGroup = "deepbrid-torrent-tt1-720p", videoSize = size),
+    )
+
+    @Test fun `a torrent with one seeder loses to an oversized usenet file`() {
+        val streams = listOf(relayedTorrent("tiny", 253_000_000, seeders = 1), usenet("usenet", 651_000_000))
+        val result = StreamSourcePrefillSelector.selectForBatch(streams, DownloadPreferredResolution.P720, 600_000_000)
+        assertEquals("usenet", result?.stream?.name)
+        assertTrue(result!!.exceedsSizeLimit)
+    }
+
+    @Test fun `a healthy torrent within the limit beats an oversized usenet file`() {
+        val streams = listOf(usenet("usenet", 1_400_000_000), relayedTorrent("healthy", 500_000_000, seeders = 48))
+        val result = StreamSourcePrefillSelector.selectForBatch(streams, DownloadPreferredResolution.P720, 600_000_000)
+        assertEquals("healthy", result?.stream?.name)
+        assertFalse(result!!.exceedsSizeLimit)
+    }
+
+    @Test fun `within the limit usenet beats a smaller torrent`() {
+        val streams = listOf(relayedTorrent("torrent", 300_000_000, seeders = 50), usenet("usenet", 550_000_000))
+        assertEquals("usenet", StreamSourcePrefillSelector.selectForBatch(streams, maxSizeBytes = 600_000_000)?.stream?.name)
+    }
+
+    @Test fun `without a limit usenet beats a smaller torrent`() {
+        val streams = listOf(relayedTorrent("torrent 720p", 800_000_000, seeders = 50), usenet("usenet 720p", 900_000_000))
+        assertEquals("usenet 720p", StreamSourcePrefillSelector.selectForBatch(streams, DownloadPreferredResolution.P720)?.stream?.name)
+    }
+
+    @Test fun `more seeders win among torrents`() {
+        val streams = listOf(relayedTorrent("weak", 200_000_000, seeders = 4), relayedTorrent("healthy", 400_000_000, seeders = 30))
+        assertEquals("healthy", StreamSourcePrefillSelector.selectForBatch(streams, maxSizeBytes = 600_000_000)?.stream?.name)
+    }
+
+    @Test fun `dead torrents are still used when nothing else exists`() {
+        val streams = listOf(relayedTorrent("dead big", 500_000_000, seeders = 1), relayedTorrent("dead small", 250_000_000, seeders = 0))
+        assertEquals("dead small", StreamSourcePrefillSelector.selectForBatch(streams, maxSizeBytes = 600_000_000)?.stream?.name)
+    }
+
+    @Test fun `a debrid cached marker outranks the seeder count`() {
+        val cached = StreamItem(
+            name = "[RD+] Torrentio 720p",
+            title = "Show.S01E01.720p 👤 1 💾 450 MB",
+            url = "https://example.test/resolve/realdebrid/abc",
+            addonName = "Torrentio",
+            addonId = "torrentio",
+            behaviorHints = StreamBehaviorHints(bingeGroup = "torrentio|720p"),
+        )
+        assertEquals(StreamSourcePrefillSelector.SourceReliability.Held, StreamSourcePrefillSelector.reliability(cached))
+        val streams = listOf(relayedTorrent("torrent", 300_000_000, seeders = 20), cached)
+        assertEquals(cached.name, StreamSourcePrefillSelector.selectForBatch(streams, maxSizeBytes = 600_000_000)?.stream?.name)
+    }
+
+    @Test fun `reads seeder counts as add-ons write them`() {
+        fun seeders(title: String) = StreamSourcePrefillSelector.seedersFromText(stream("x").copy(title = title))
+        assertEquals(48, seeders("⚡Premium / H.264 / 600.2 MB · 👥48"))
+        assertEquals(12, seeders("💾 1.2 GB 👤 12 ⚙️ ThePirateBay"))
+        assertEquals(30, seeders("Seeders: 30"))
+        assertNull(seeders("WEB-DL 720p 1.2 GB"))
+    }
 }

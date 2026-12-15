@@ -822,8 +822,11 @@ internal fun rankSmartDownloadCandidates(
     val remaining = streams.toMutableList()
     val bingeKey = preferredBingeGroup?.trim()?.takeIf { it.isNotEmpty() }
     if (bingeKey != null) {
+        // Fork (firefountain): a torrent with almost no seeders does not count as a binge match; it
+        // would keep the next episode on a source that may never deliver.
         val bingeRemaining = remaining.filter {
-            it.behaviorHints.bingeGroup?.trim()?.equals(bingeKey, ignoreCase = true) == true
+            it.behaviorHints.bingeGroup?.trim()?.equals(bingeKey, ignoreCase = true) == true &&
+                StreamSourcePrefillSelector.reliability(it) != StreamSourcePrefillSelector.SourceReliability.DeadTorrent
         }.toMutableList()
         while (result.size < maxCandidates && bingeRemaining.isNotEmpty()) {
             val pick = StreamSourcePrefillSelector.selectForBatch(bingeRemaining, preferredResolution, maxSizeBytes)?.stream ?: break
