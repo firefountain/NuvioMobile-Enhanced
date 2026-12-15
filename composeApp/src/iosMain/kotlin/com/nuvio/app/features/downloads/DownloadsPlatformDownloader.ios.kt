@@ -123,6 +123,15 @@ fun pauseDownloadsForAppBackground() {
     }
 }
 
+/**
+ * Fork (firefountain): called from applicationWillEnterForeground by upstream's app delegate, which
+ * expects upstream's hybrid engine (it ends the background task that hands in-app transfers off).
+ * This fork has no such task: transfers live in the background session, and IosBackgroundDownloads
+ * fires due retries on didBecomeActive. Downloads paused on backgrounding in legacy mode stay paused
+ * until the user resumes them, as before. Kept so upstream's Swift merges unchanged.
+ */
+fun resumeDownloadsForAppForeground() = Unit
+
 private fun legacyDownloadsEnabled(): Boolean {
     DownloadsSettingsRepository.ensureLoaded()
     // Upstream renamed this switch (legacyDownloads -> backgroundDownloads, inverted): off means
