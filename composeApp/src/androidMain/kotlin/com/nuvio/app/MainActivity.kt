@@ -40,6 +40,7 @@ import com.nuvio.app.features.downloads.DownloadsStoragePlatform
 import com.nuvio.app.features.library.LibraryDisplaySettingsStorage
 import com.nuvio.app.features.library.LibraryReleaseScheduleStorage
 import com.nuvio.app.features.membership.MemberAssetStorage
+import com.nuvio.app.features.calendar.CalendarStorage
 import com.nuvio.app.features.library.LibraryStorage
 import com.nuvio.app.core.storage.AppFileCache
 import com.nuvio.app.features.livetv.LiveTvStorage
@@ -120,6 +121,8 @@ open class MainActivity : AppCompatActivity() {
         com.nuvio.app.core.ui.background.AppBackgroundStorage.initialize(applicationContext)
         AppIconPlatform.initialize(applicationContext)
         SentrySettingsStorage.initialize(applicationContext)
+        com.nuvio.app.features.plugins.PluginScrapingStorage.initialize(applicationContext)
+        com.nuvio.app.features.cloud.WebDavStorage.initialize(applicationContext)
         SentryInitializer.start(application)
         super.onCreate(savedInstanceState)
         ProfileBiometricAuth.initialize(this)
@@ -184,6 +187,7 @@ open class MainActivity : AppCompatActivity() {
         ResumePromptStorage.initialize(applicationContext)
         ContinueWatchingEnrichmentStorage.initialize(applicationContext)
         EpisodeReleaseNotificationsStorage.initialize(applicationContext)
+        CalendarStorage.initialize(applicationContext)
         WatchProgressStorage.initialize(applicationContext)
         StreamLinkCacheStorage.initialize(applicationContext)
         SmartStreamSettingsStorage.initialize(applicationContext)

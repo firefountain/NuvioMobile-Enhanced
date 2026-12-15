@@ -66,7 +66,7 @@ class IosLegacyDownloadIntegrationTest {
 
     private fun download(item: DownloadItem, timeoutMs: Long = 90_000): Result = runBlocking {
         DownloadsSettingsRepository.ensureLoaded()
-        DownloadsSettingsRepository.setLegacyDownloads(true)
+        DownloadsSettingsRepository.setBackgroundDownloads(false)
         DownloadsSettingsRepository.setAllowMobileDataDownloads(true)
         val done = CompletableDeferred<Result>()
         DownloadsPlatformDownloader.start(

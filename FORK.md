@@ -175,6 +175,16 @@ Where conflicts are likely: `DownloadsPlatformDownloader.ios.kt` (rewritten by t
 `DownloadsRepository.kt` (small hooks). Every fork change carries a `Fork (firefountain)` comment, so
 `git grep "Fork (firefountain)"` lists them.
 
+Three things recur in these merges, learned from the `641e0c9d92` sync:
+
+* `DownloadsPlatformDownloader.ios.kt` is resolved **whole** (`git checkout --ours`), never hunk by hunk:
+  a per-hunk resolution leaves upstream's own transfer machinery stranded in the fork's file, and it
+  compiles. Then read upstream's commits for that file and port what is genuinely new by hand.
+* Upstream writes `commonTest` names containing commas, which Kotlin/Native rejects with *Name contains
+  illegal characters*. Drop the comma from the name.
+* Run `:composeApp:iosSimulatorArm64Test` on the plain upstream commit too before blaming the merge:
+  upstream's own suite has failures on this target.
+
 ## Local remotes
 
 ```
