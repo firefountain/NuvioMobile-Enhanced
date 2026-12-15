@@ -43,6 +43,9 @@ actual object PlayerSettingsStorage {
     private const val showSkipButtonsKey = "player_show_skip_buttons"
     private const val showEndTimeKey = "player_show_end_time"
     private const val seekPreviewEnabledKey = "seek_preview_enabled"
+    private const val seekPreviewMobileDataKey = "seek_preview_mobile_data_enabled"
+    private const val seekPreviewMakersKey = "seek_preview_makers"
+    private const val seekPreviewDetailedLogsKey = "seek_preview_detailed_logs_enabled"
     private const val movieRecommendationsEnabledKey = "movie_recommendations_enabled"
     private const val autoShowSubtitlesOnRewindEnabledKey = "auto_show_subtitles_on_rewind_enabled"
     private const val autoShowSubtitlesOnMuteEnabledKey = "auto_show_subtitles_on_mute_enabled"
@@ -468,6 +471,24 @@ actual object PlayerSettingsStorage {
 
     actual fun saveSeekPreviewEnabled(enabled: Boolean) {
         saveBoolean(seekPreviewEnabledKey, enabled)
+    }
+
+    actual fun loadSeekPreviewMakers(): Int? = loadInt(seekPreviewMakersKey)
+
+    actual fun saveSeekPreviewMakers(count: Int) {
+        saveInt(seekPreviewMakersKey, count)
+    }
+
+    actual fun loadSeekPreviewMobileDataEnabled(): Boolean? = loadBoolean(seekPreviewMobileDataKey)
+
+    actual fun saveSeekPreviewMobileDataEnabled(enabled: Boolean) {
+        saveBoolean(seekPreviewMobileDataKey, enabled)
+    }
+
+    actual fun loadSeekPreviewDetailedLogsEnabled(): Boolean? = loadBoolean(seekPreviewDetailedLogsKey)
+
+    actual fun saveSeekPreviewDetailedLogsEnabled(enabled: Boolean) {
+        saveBoolean(seekPreviewDetailedLogsKey, enabled)
     }
 
     actual fun loadMovieRecommendationsEnabled(): Boolean? = loadBoolean(movieRecommendationsEnabledKey)
