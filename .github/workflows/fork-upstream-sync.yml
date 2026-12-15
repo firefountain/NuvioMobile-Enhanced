@@ -62,10 +62,15 @@ jobs:
       - name: Fast-forward the upstream mirror branch
         run: |
           git fetch --no-tags origin "${UPSTREAM_BRANCH}"
-          if git merge-base --is-ancestor "origin/${UPSTREAM_BRANCH}" "upstream/${UPSTREAM_BRANCH}"; then
-            git push origin "upstream/${UPSTREAM_BRANCH}:refs/heads/${UPSTREAM_BRANCH}"
-          else
+          if ! git merge-base --is-ancestor "origin/${UPSTREAM_BRANCH}" "upstream/${UPSTREAM_BRANCH}"; then
             echo "::warning::origin/${UPSTREAM_BRANCH} has diverged from upstream; not touching it."
+            exit 0
+          fi
+          # GITHUB_TOKEN cannot push commits that touch .github/workflows -- `workflows` is not a
+          # permission it can be granted -- and upstream changes its triage workflows regularly.
+          # The mirror is only a convenience: the sync below reads upstream/<branch> from the remote.
+          if ! git push origin "upstream/${UPSTREAM_BRANCH}:refs/heads/${UPSTREAM_BRANCH}"; then
+            echo "::warning::could not fast-forward the ${UPSTREAM_BRANCH} mirror (upstream workflow changes need a token with the workflow scope); carrying on with the sync."
           fi
 
       - name: Merge upstream into an integration branch
@@ -83,7 +88,16 @@ jobs:
           fi
           git switch -c "${branch}"
           old_build="$(sed -nE 's/^CURRENT_PROJECT_VERSION=([0-9]+).*/\1/p' iosApp/Configuration/Version.xcconfig)"
-          if git merge --no-ff --no-edit -m "Merge upstream ${UPSTREAM_REPO}@${SHORT} into main" "upstream/${UPSTREAM_BRANCH}"; then
+          # Merge without committing, then put the fork's own .github/workflows back: GITHUB_TOKEN
+          # may not push workflow changes, so upstream's copies can never land here. They are
+          # issue-triage bots this fork does not run; take one by hand if it ever matters.
+          set +e
+          git merge --no-ff --no-commit "upstream/${UPSTREAM_BRANCH}"
+          set -e
+          git rm -rqf --ignore-unmatch .github/workflows >/dev/null
+          git checkout HEAD -- .github/workflows
+          if [[ -z "$(git diff --name-only --diff-filter=U)" ]]; then
+            git commit --no-verify -m "Merge upstream ${UPSTREAM_REPO}@${SHORT} into main"
             new_build="$(sed -nE 's/^CURRENT_PROJECT_VERSION=([0-9]+).*/\1/p' iosApp/Configuration/Version.xcconfig)"
             if [[ "${new_build}" != "${old_build}" ]]; then
               # New upstream build number: the fork revision starts again at 1 (162.3 -> 163.1).
@@ -95,6 +109,7 @@ jobs:
           else
             git diff --name-only --diff-filter=U | sort > "${RUNNER_TEMP}/conflicts.txt"
             git merge --abort
+            git reset --hard HEAD
             echo "result=conflict" >> "${GITHUB_OUTPUT}"
           fi
 
@@ -137,9 +152,6 @@ jobs:
           SHA: ${{ steps.fetch.outputs.sha }}
         run: |
           title="Upstream sync needs manual merge (${UPSTREAM_REPO}@${SHA:0:10})"
-          if gh issue list --state open --search "in:title \"${title}\"" --json number --jq 'length' | grep -qv '^0$'; then
-            echo "Issue already open."; exit 0
-          fi
           {
             echo "Merging upstream \`${SHA}\` into \`main\` conflicts in:"
             echo
@@ -155,4 +167,21 @@ jobs:
             echo "git push -u origin upstream-sync/${SHA:0:10} && gh pr create --base main"
             echo '```'
           } > "${RUNNER_TEMP}/issue.md"
-          gh issue create --title "${title}" --body-file "${RUNNER_TEMP}/issue.md"
+          # Always leave the report on the run itself: this fork has Issues disabled, and
+          # `gh issue create` then fails with "Resource not accessible by integration".
+          {
+            echo "## ${title}"
+            echo
+            cat "${RUNNER_TEMP}/issue.md"
+          } >> "${GITHUB_STEP_SUMMARY}"
+          if [[ "$(gh api "repos/${GITHUB_REPOSITORY}" --jq '.has_issues')" == "true" ]]; then
+            if gh issue list --state open --search "in:title \"${title}\"" --json number --jq 'length' | grep -qv '^0$'; then
+              echo "Issue already open."
+            else
+              gh issue create --title "${title}" --body-file "${RUNNER_TEMP}/issue.md"
+            fi
+          else
+            echo "::warning::Issues are disabled on ${GITHUB_REPOSITORY}; the conflict list is in this run's summary."
+          fi
+          # Fail visibly: with Issues off, a red run is the only notification.
+          exit 1
