@@ -4,8 +4,9 @@
 #   1. fetches luqmanfadlli/NuvioMobile-Enhanced (branch `enhanced` and its releases),
 #   2. fast-forwards this fork's `enhanced` branch, which mirrors upstream untouched,
 #   3. merges upstream into a new `upstream-sync/<upstream-sha>` branch cut from `main`,
-#   4. opens a pull request into `main` and starts the download tests on it, or
-#      opens an issue listing the conflicting files when the merge needs a human.
+#   4. opens a pull request into `main` and starts the download tests on it (also for a branch an
+#      earlier run pushed but could not open a PR for), or opens an issue listing the conflicting
+#      files when the merge needs a human.
 #
 # It never pushes to `main`, never force-pushes, and never resolves conflicts by picking a side.
 name: Fork upstream sync
@@ -34,6 +35,10 @@ jobs:
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
+      # The job adds an `upstream` remote, and in a fork `gh` then targets the parent repository:
+      # `gh pr create` / `gh issue create` went to luqmanfadlli's repo and were refused with
+      # "Resource not accessible by integration". Pin every gh call to this repository.
+      GH_REPO: ${{ github.repository }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -70,7 +75,7 @@ jobs:
           # permission it can be granted -- and upstream changes its triage workflows regularly.
           # The mirror is only a convenience: the sync below reads upstream/<branch> from the remote.
           if ! git push origin "upstream/${UPSTREAM_BRANCH}:refs/heads/${UPSTREAM_BRANCH}"; then
-            echo "::warning::could not fast-forward the ${UPSTREAM_BRANCH} mirror (upstream workflow changes need a token with the workflow scope); carrying on with the sync."
+            echo "::notice::could not fast-forward the ${UPSTREAM_BRANCH} mirror (upstream workflow changes need a token with the workflow scope); carrying on with the sync."
           fi
 
       - name: Merge upstream into an integration branch
@@ -82,7 +87,7 @@ jobs:
           branch="upstream-sync/${SHORT}"
           echo "branch=${branch}" >> "${GITHUB_OUTPUT}"
           if git ls-remote --exit-code --heads origin "${branch}" >/dev/null; then
-            echo "Branch ${branch} already exists; nothing new to do."
+            echo "Branch ${branch} already exists; making sure it has a pull request."
             echo "result=exists" >> "${GITHUB_OUTPUT}"
             exit 0
           fi
@@ -114,19 +119,25 @@ jobs:
           fi
 
       - name: Open the integration pull request
-        if: steps.merge.outputs.result == 'merged'
+        if: steps.merge.outputs.result == 'merged' || steps.merge.outputs.result == 'exists'
         env:
           BRANCH: ${{ steps.merge.outputs.branch }}
           SHA: ${{ steps.fetch.outputs.sha }}
           RELEASE: ${{ steps.fetch.outputs.release }}
         run: |
+          # Any PR for this branch, open, closed or merged, means a person has already seen it.
+          if [[ "$(gh pr list --head "${BRANCH}" --state all --json number --jq 'length')" != "0" ]]; then
+            echo "A pull request for ${BRANCH} already exists."
+            exit 0
+          fi
+          git fetch --no-tags origin "${BRANCH}"
           {
             echo "Automated upstream sync. **Do not merge until the checks pass and the download changes still apply.**"
             echo
             echo "- Upstream: \`${UPSTREAM_REPO}@${SHA}\`"
             echo "- Latest upstream release: ${RELEASE}"
             echo "- Fork patches touched by this merge:"
-            git diff --name-only "origin/main...${BRANCH}" -- \
+            git diff --name-only "origin/main...origin/${BRANCH}" -- \
               composeApp/src/iosMain/kotlin/com/nuvio/app/features/downloads \
               composeApp/src/commonMain/kotlin/com/nuvio/app/features/downloads \
               iosApp/iosApp/OrientationLockCoordinator.swift iosApp/iosApp.xcodeproj scripts/build-ios-ipa.sh \
@@ -167,8 +178,7 @@ jobs:
             echo "git push -u origin upstream-sync/${SHA:0:10} && gh pr create --base main"
             echo '```'
           } > "${RUNNER_TEMP}/issue.md"
-          # Always leave the report on the run itself: this fork has Issues disabled, and
-          # `gh issue create` then fails with "Resource not accessible by integration".
+          # Always leave the report on the run itself, whether or not Issues are enabled.
           {
             echo "## ${title}"
             echo
@@ -183,5 +193,5 @@ jobs:
           else
             echo "::warning::Issues are disabled on ${GITHUB_REPOSITORY}; the conflict list is in this run's summary."
           fi
-          # Fail visibly: with Issues off, a red run is the only notification.
+          # Fail visibly: a red run is the signal even when an issue was opened.
           exit 1
