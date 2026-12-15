@@ -23,4 +23,11 @@
     <string name="downloads_fork_office_pick_send">Send to OFFICE</string>
     <string name="downloads_fork_office_pick_cancel">Cancel</string>
     <string name="downloads_fork_office_pick_unreachable">OFFICE is not reachable (home Wi-Fi or ZeroTier needed): %1$s</string>
+    <string name="downloads_fork_max_size_title">Max size per episode</string>
+    <string name="downloads_fork_max_size_no_limit">No limit</string>
+    <string name="downloads_fork_max_size_400mb">400 MB</string>
+    <string name="downloads_fork_max_size_600mb">600 MB</string>
+    <string name="downloads_fork_max_size_1gb">1 GB</string>
+    <string name="downloads_fork_max_size_2gb">2 GB</string>
+    <string name="downloads_fork_over_size_limit">Nothing under %1$s; picked the smallest</string>
 </resources>

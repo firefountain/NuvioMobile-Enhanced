@@ -15,6 +15,11 @@ import nuvio.composeapp.generated.resources.downloads_enqueue_unsupported_format
 import org.jetbrains.compose.resources.getString
 import org.jetbrains.compose.resources.StringResource
 import nuvio.composeapp.generated.resources.downloads_resolution_720p
+import nuvio.composeapp.generated.resources.downloads_fork_max_size_no_limit
+import nuvio.composeapp.generated.resources.downloads_fork_max_size_400mb
+import nuvio.composeapp.generated.resources.downloads_fork_max_size_600mb
+import nuvio.composeapp.generated.resources.downloads_fork_max_size_1gb
+import nuvio.composeapp.generated.resources.downloads_fork_max_size_2gb
 import nuvio.composeapp.generated.resources.downloads_resolution_1080p
 import nuvio.composeapp.generated.resources.downloads_resolution_2160p
 
@@ -39,6 +44,28 @@ enum class DownloadPreferredResolution(
         val DEFAULT = P1080
 
         fun fromStorage(value: String?): DownloadPreferredResolution =
+            entries.firstOrNull { it.name == value?.trim() } ?: DEFAULT
+    }
+}
+
+/**
+ * Fork (firefountain): the largest file a season or Smart download picks for one episode. Streaming
+ * services fit an episode in 300-400 MB; debrid sources of that size are usually 720p/1080p HEVC.
+ */
+enum class DownloadMaxEpisodeSize(
+    val bytes: Long?,
+    val label: StringResource,
+) {
+    NoLimit(null, Res.string.downloads_fork_max_size_no_limit),
+    Mb400(400_000_000L, Res.string.downloads_fork_max_size_400mb),
+    Mb600(600_000_000L, Res.string.downloads_fork_max_size_600mb),
+    Gb1(1_000_000_000L, Res.string.downloads_fork_max_size_1gb),
+    Gb2(2_000_000_000L, Res.string.downloads_fork_max_size_2gb);
+
+    companion object {
+        val DEFAULT = NoLimit
+
+        fun fromStorage(value: String?): DownloadMaxEpisodeSize =
             entries.firstOrNull { it.name == value?.trim() } ?: DEFAULT
     }
 }

@@ -747,7 +747,7 @@ internal class LegacyDownloadDelegate(
                 // Validators for this exact response, so a later resume can prove it is the same file.
                 val validators = ResourceValidators(etag, lastModified, totalBytesForResponse)
                 val acceptRanges = http?.valueForHTTPHeaderField("Accept-Ranges")
-                val resumable = RangeResumeValidator.supportsResume(statusCode, acceptRanges, validators)
+                val resumable = RangeResumeValidator.supportsResume(statusCode, acceptRanges)
                 IosTransferJournal.update(downloadId) {
                     it.copy(validators = validators, totalBytes = totalBytesForResponse, resumeSupported = resumable)
                 }

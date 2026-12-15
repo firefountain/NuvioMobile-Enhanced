@@ -43,6 +43,8 @@ data class PlannedEpisodeItem(
     val allAvailableStreams: List<StreamItem> = emptyList(),
     val resolutionLabel: String? = null,
     val sizeBytes: Long? = null,
+    /** Fork (firefountain): no source fitted the size limit, so the smallest one was picked. */
+    val exceedsSizeLimit: Boolean = false,
 )
 
 sealed interface BatchDialogStep {
@@ -347,6 +349,7 @@ object BatchDownloadCoordinator {
     ) {
         scope.launch(parentJob) {
             val preferredResolution = DownloadsSettingsRepository.preferredResolution.value
+            val maxSizeBytes = DownloadsSettingsRepository.maxEpisodeSize.value.bytes
             episodesToLoad.map { episode ->
                 launch(Dispatchers.Default) {
                     sourceLoadPermits.withPermit {
@@ -362,7 +365,7 @@ object BatchDownloadCoordinator {
                                     timeoutMs = SOURCE_LOAD_TIMEOUT_MS,
                                 )
                             }.getOrElse { emptyList() }
-                            val selection = StreamSourcePrefillSelector.selectForBatch(streams, preferredResolution)
+                            val selection = StreamSourcePrefillSelector.selectForBatch(streams, preferredResolution, maxSizeBytes)
 
                             updateEpisode(plan.meta.id, season, episode) { item ->
                                 if (item.status == EpisodePlanStatus.AlreadyDownloaded) item
@@ -370,7 +373,7 @@ object BatchDownloadCoordinator {
                                     item.copy(allAvailableStreams = streams, status = EpisodePlanStatus.NoSourceFound)
                                 } else {
                                     item.withSelectedStream(selection.stream, selection.facts, selection.sizeBytes)
-                                        .copy(allAvailableStreams = streams)
+                                        .copy(allAvailableStreams = streams, exceedsSizeLimit = selection.exceedsSizeLimit)
                                 }
                             }
                         } finally {
@@ -400,6 +403,7 @@ object BatchDownloadCoordinator {
         resolutionLabel = facts.qualityBadge(),
         sizeBytes = sizeBytes ?: StreamSourcePrefillSelector.sizeBytes(stream),
         status = EpisodePlanStatus.Ready,
+        exceedsSizeLimit = false,
     )
 
     /**
