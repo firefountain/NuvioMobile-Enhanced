@@ -555,6 +555,43 @@ object SmartDownloadsManager {
                 )
                 val target = lookupMeta.batchTargetFor(nextVideo, nextSeason)
                 attemptedEpisode = nextSeason to nextEpisodeNumber
+                // Fork (firefountain): with "Download through OFFICE", OFFICE finds the source.
+                if (OfficeAutoMode.isActive()) {
+                    outcome = withContext(Dispatchers.Main.immediate) {
+                        if (!isCurrentSession(generation, request.profileId) ||
+                            !DownloadsSettingsRepository.smartDownloads.value.autoDownloadNext
+                        ) {
+                            SmartNextAttemptOutcome.DEFERRED_OFFLINE
+                        } else if (hasActiveOrCompletedDownload(DownloadsRepository.uiState.value.items, parentMetaId, nextSeason, nextEpisodeNumber)) {
+                            SmartNextAttemptOutcome.ALREADY_DOWNLOADED
+                        } else if (DownloadsRepository.enqueueOfficeAuto(
+                                contentType = lookupMeta.type,
+                                videoId = target.streamVideoId,
+                                parentMetaId = lookupMeta.id,
+                                parentMetaType = lookupMeta.type,
+                                title = lookupMeta.name,
+                                logo = lookupMeta.logo,
+                                poster = lookupMeta.poster,
+                                background = lookupMeta.background,
+                                seasonNumber = target.season,
+                                episodeNumber = target.episode,
+                                episodeTitle = nextVideo.title,
+                                episodeThumbnail = nextVideo.thumbnail,
+                                episodeOverview = nextVideo.overview,
+                                showMeta = realMeta,
+                            )
+                        ) {
+                            InAppLogger.info("Downloads/Smart", "Sent S${nextSeason}E${nextEpisodeNumber} of ${lookupMeta.name} to OFFICE")
+                            runCatching {
+                                getString(Res.string.smart_downloads_queued_toast, nextSeason, nextEpisodeNumber)
+                            }.getOrNull()?.let(NuvioToastController::show)
+                            SmartNextAttemptOutcome.QUEUED
+                        } else {
+                            SmartNextAttemptOutcome.ALREADY_DOWNLOADED
+                        }
+                    }
+                    return
+                }
                 val streams = runCatchingUnlessCancelled {
                     loadSmartDownloadStreams(
                         type = lookupMeta.type,

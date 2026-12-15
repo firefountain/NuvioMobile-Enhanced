@@ -29,6 +29,8 @@ import com.nuvio.app.features.downloads.DownloadMaxEpisodeSize
 import com.nuvio.app.features.downloads.DownloadsSettingsRepository
 import com.nuvio.app.isIos
 import nuvio.composeapp.generated.resources.smart_downloads_description
+import nuvio.composeapp.generated.resources.downloads_fork_office_auto_title
+import nuvio.composeapp.generated.resources.downloads_fork_office_auto_description
 import nuvio.composeapp.generated.resources.smart_downloads_title
 import nuvio.composeapp.generated.resources.smart_downloads_auto_next_title
 import nuvio.composeapp.generated.resources.smart_downloads_auto_delete_title
@@ -69,6 +71,12 @@ internal fun LazyListScope.downloadsSettingsContent(
         val concurrencyLimits by DownloadsSettingsRepository.concurrencyLimits.collectAsStateWithLifecycle()
         val backgroundDownloads by DownloadsSettingsRepository.backgroundDownloads.collectAsStateWithLifecycle()
         val smartDownloads by DownloadsSettingsRepository.smartDownloadsPreferences.collectAsStateWithLifecycle()
+        // Fork (firefountain): "Download through OFFICE", shown only when this profile's OFFICE can find sources.
+        val officeAuto by DownloadsSettingsRepository.officeAuto.collectAsStateWithLifecycle()
+        val officeEndpoint by com.nuvio.app.features.downloads.OfficeRelay.endpoint.collectAsStateWithLifecycle()
+        val officeFeatures by com.nuvio.app.features.downloads.OfficeRelay.features.collectAsStateWithLifecycle()
+        val officeAutoAvailable = officeEndpoint != null &&
+            com.nuvio.app.features.downloads.OfficeFeature.AUTO_SOURCE in officeFeatures
         var showPicker by remember { mutableStateOf(false) }
         var showResolutionDialog by remember { mutableStateOf(false) }
         var showMaxSizeDialog by remember { mutableStateOf(false) }
@@ -83,6 +91,16 @@ internal fun LazyListScope.downloadsSettingsContent(
             isTablet = isTablet,
         ) {
             SettingsGroup(isTablet = isTablet) {
+                if (officeAutoAvailable) {
+                    SettingsSwitchRow(
+                        title = stringResource(Res.string.downloads_fork_office_auto_title),
+                        description = stringResource(Res.string.downloads_fork_office_auto_description),
+                        checked = officeAuto,
+                        isTablet = isTablet,
+                        onCheckedChange = DownloadsSettingsRepository::setOfficeAuto,
+                    )
+                    SettingsGroupDivider(isTablet = isTablet)
+                }
                 SettingsSwitchRow(
                     title = stringResource(Res.string.smart_downloads_title),
                     description = stringResource(Res.string.smart_downloads_description),

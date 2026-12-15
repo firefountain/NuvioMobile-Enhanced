@@ -199,6 +199,8 @@ object DownloadsRepository {
         viaOffice: Boolean = false,
         /** With [viaOffice]: devices that should get the file; empty = every device of the profile. */
         officeTargetDeviceIds: List<String> = emptyList(),
+        /** With [viaOffice]: OFFICE output preset; null = its standard one. */
+        officeQuality: String? = null,
     ): DownloadEnqueueResult {
         ensureLoaded()
 
@@ -317,7 +319,7 @@ object DownloadsRepository {
         ).let { item ->
             if (viaOffice) {
                 item.copy(
-                    office = OfficeLink(clientJobId = newOfficeClientJobId(), targetDeviceIds = officeTargetDeviceIds),
+                    office = OfficeLink(clientJobId = newOfficeClientJobId(), targetDeviceIds = officeTargetDeviceIds, quality = officeQuality),
                     transfer = item.transfer.copy(phase = DownloadPhase.OnOffice.name),
                 )
             } else {
@@ -498,7 +500,13 @@ object DownloadsRepository {
                         link.state == OfficeJobState.READY -> link
                         // OFFICE gave up (or never got it): send it again as a new job.
                         link.state == OfficeJobState.FAILED || link.jobId == null ->
-                            OfficeLink(clientJobId = newOfficeClientJobId())
+                            // Fork (firefountain): keep who it is for and how OFFICE should find/make it.
+                            OfficeLink(
+                                clientJobId = newOfficeClientJobId(),
+                                targetDeviceIds = link.targetDeviceIds,
+                                auto = link.auto,
+                                quality = link.quality,
+                            )
                         else -> link
                     }
                 },
@@ -849,6 +857,92 @@ object DownloadsRepository {
                 }
             }
         }
+    }
+
+    /**
+     * Fork (firefountain): "Download through OFFICE". Adds the download right away, waiting on
+     * OFFICE, which finds the source itself; nothing is loaded in the app. Returns false when the
+     * episode (or movie) is already downloading or downloaded here.
+     */
+    fun enqueueOfficeAuto(
+        contentType: String,
+        videoId: String,
+        parentMetaId: String,
+        parentMetaType: String,
+        title: String,
+        logo: String?,
+        poster: String?,
+        background: String?,
+        seasonNumber: Int?,
+        episodeNumber: Int?,
+        episodeTitle: String?,
+        episodeThumbnail: String?,
+        episodeOverview: String? = null,
+        showMeta: MetaDetails? = null,
+    ): Boolean {
+        ensureLoaded()
+        val logicalKey = buildLogicalKey(parentMetaId, seasonNumber, episodeNumber)
+        val existing = _uiState.value.items.firstOrNull { it.logicalContentKey == logicalKey }
+        if (existing != null && existing.status != DownloadStatus.Failed) return false
+        updateOfflineMetadata(
+            meta = showMeta, parentMetaId = parentMetaId, parentMetaType = parentMetaType, title = title,
+            logo = logo, poster = poster, background = background, videoId = videoId,
+            episodeTitle = episodeTitle, episodeThumbnail = episodeThumbnail, episodeOverview = episodeOverview,
+            seasonNumber = seasonNumber, episodeNumber = episodeNumber,
+        )
+        val resolvedEpisodeThumbnail = episodeThumbnail ?: showMeta?.videos
+            ?.firstOrNull { it.season == seasonNumber && it.episode == episodeNumber }
+            ?.thumbnail
+        val current = _uiState.value.items.toMutableList()
+        existing?.let { failed ->
+            replaceExistingDownload(logicalKey)
+            current.removeAll { it.id == failed.id }
+        }
+        val now = DownloadsClock.nowEpochMs()
+        val downloadId = nextDownloadId(now)
+        val item = DownloadItem(
+            id = downloadId,
+            contentType = contentType,
+            parentMetaId = parentMetaId,
+            parentMetaType = parentMetaType,
+            videoId = videoId,
+            title = title,
+            logo = logo,
+            poster = poster,
+            background = background,
+            seasonNumber = seasonNumber,
+            episodeNumber = episodeNumber,
+            episodeTitle = episodeTitle,
+            episodeThumbnail = resolvedEpisodeThumbnail,
+            streamTitle = "OFFICE 720p",
+            providerName = "OFFICE",
+            sourceUrl = "",
+            fileName = buildFileName(
+                title = title,
+                seasonNumber = seasonNumber,
+                episodeNumber = episodeNumber,
+                episodeTitle = episodeTitle,
+                fallbackTitle = "OFFICE",
+                sourceUrl = "office.mp4",
+                sourceFileName = null,
+                downloadId = downloadId,
+            ),
+            status = DownloadStatus.Queued,
+            createdAtEpochMs = now,
+            updatedAtEpochMs = now,
+            office = OfficeLink(
+                clientJobId = newOfficeClientJobId(),
+                targetDeviceIds = listOf(OfficeRelay.thisDeviceId()),
+                auto = true,
+            ),
+            transfer = DownloadTransferInfo(phase = DownloadPhase.OnOffice.name),
+        )
+        current.add(0, item)
+        publish(current)
+        persist()
+        InAppLogger.info("Downloads/OFFICE", "$downloadId: asked OFFICE to find and send ${title} ${videoId}")
+        OfficeRelay.syncSoon()
+        return true
     }
 
     private fun addOfficeItem(job: OfficeJobDto) {

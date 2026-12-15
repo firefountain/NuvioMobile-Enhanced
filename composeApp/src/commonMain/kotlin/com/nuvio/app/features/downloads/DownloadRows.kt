@@ -49,6 +49,9 @@ import nuvio.composeapp.generated.resources.downloads_fork_office_downloading
 import nuvio.composeapp.generated.resources.downloads_fork_office_queued
 import nuvio.composeapp.generated.resources.downloads_fork_office_submitting
 import nuvio.composeapp.generated.resources.downloads_fork_office_transcoding
+import nuvio.composeapp.generated.resources.downloads_fork_office_searching
+import nuvio.composeapp.generated.resources.downloads_fork_office_downloading_source
+import nuvio.composeapp.generated.resources.downloads_fork_office_shrinking
 import nuvio.composeapp.generated.resources.downloads_fork_restarted
 import nuvio.composeapp.generated.resources.downloads_fork_seconds
 import nuvio.composeapp.generated.resources.downloads_fork_status_connecting
@@ -372,8 +375,16 @@ private fun activeStatusText(item: DownloadItem, speedBytesPerSecond: Long?): St
         val percent = "${(link.progress * 100f).toInt()}%"
         return when (link.state) {
             OfficeJobState.SUBMITTING -> link.message ?: stringResource(Res.string.downloads_fork_office_submitting)
-            OfficeJobState.DOWNLOADING -> stringResource(Res.string.downloads_fork_office_downloading, percent)
-            OfficeJobState.TRANSCODING -> stringResource(Res.string.downloads_fork_office_transcoding, percent)
+            // Fork (firefountain): auto jobs (OFFICE finds the source) say which source it took.
+            OfficeJobState.SEARCHING -> stringResource(Res.string.downloads_fork_office_searching)
+            OfficeJobState.DOWNLOADING -> link.sourceLabel
+                ?.let { stringResource(Res.string.downloads_fork_office_downloading_source, it, percent) }
+                ?: stringResource(Res.string.downloads_fork_office_downloading, percent)
+            OfficeJobState.TRANSCODING -> if (link.auto || link.sourceLabel != null) {
+                stringResource(Res.string.downloads_fork_office_shrinking, percent)
+            } else {
+                stringResource(Res.string.downloads_fork_office_transcoding, percent)
+            }
             else -> link.message ?: stringResource(Res.string.downloads_fork_office_queued)
         }
     }

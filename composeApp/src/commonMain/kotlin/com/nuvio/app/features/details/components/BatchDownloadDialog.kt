@@ -295,7 +295,11 @@ private fun EpisodeSelectionDialog(
                 style = DialogButtonStyle.Secondary,
             )
             DialogButton(
-                text = stringResource(Res.string.downloads_action_continue_source_selection),
+                // Fork (firefountain): with "Download through OFFICE" this queues right away.
+                text = stringResource(
+                    if (plan.officeAuto) Res.string.downloads_fork_office_action_download
+                    else Res.string.downloads_action_continue_source_selection,
+                ),
                 onClick = { BatchDownloadCoordinator.continueToSourceSelection() },
                 style = DialogButtonStyle.Primary,
                 enabled = plan.totalSelectedCount > 0,

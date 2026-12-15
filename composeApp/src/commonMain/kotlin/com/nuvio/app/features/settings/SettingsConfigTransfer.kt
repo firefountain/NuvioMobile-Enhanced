@@ -112,6 +112,7 @@ import kotlin.time.Clock
 internal object SettingsConfigTransfer {
     private const val PREFERRED_DOWNLOAD_RESOLUTION_KEY = "preferred_download_resolution"
     private const val MAX_EPISODE_DOWNLOAD_SIZE_KEY = "fork_download_max_episode_size"
+    private const val OFFICE_AUTO_DOWNLOAD_KEY = "fork_download_office_auto"
     private const val FORMAT = "nuvio_settings_config"
     private const val VERSION = 1
     private const val KEY_SETTINGS = "settings"
@@ -468,6 +469,7 @@ internal object SettingsConfigTransfer {
         put("smart_downloads_auto_download_trigger_percent", DownloadsSettingsRepository.smartDownloadsPreferences.value.autoDownloadTriggerPercent)
         put(PREFERRED_DOWNLOAD_RESOLUTION_KEY, DownloadsSettingsRepository.preferredResolution.value.name)
         put(MAX_EPISODE_DOWNLOAD_SIZE_KEY, DownloadsSettingsRepository.maxEpisodeSize.value.name)
+        put(OFFICE_AUTO_DOWNLOAD_KEY, DownloadsSettingsRepository.officeAuto.value)
         DownloadConcurrencyLimit.entries.forEach { limit ->
             put(limit.storageKey, DownloadsSettingsRepository.concurrencyLimit(limit))
         }
@@ -494,6 +496,7 @@ internal object SettingsConfigTransfer {
         payload.string(MAX_EPISODE_DOWNLOAD_SIZE_KEY)?.let {
             DownloadsSettingsRepository.setMaxEpisodeSize(DownloadMaxEpisodeSize.fromStorage(it))
         }
+        payload.boolean(OFFICE_AUTO_DOWNLOAD_KEY)?.let(DownloadsSettingsRepository::setOfficeAuto)
         DownloadConcurrencyLimit.entries.forEach { limit ->
             payload.int(limit.storageKey)?.let { DownloadsSettingsRepository.setConcurrencyLimit(limit, it) }
         }

@@ -32,4 +32,13 @@
     <string name="downloads_fork_over_size_limit">Nothing under %1$s; picked the smallest</string>
     <string name="downloads_fork_stalled_switching">No data from this source for %1$d min. Trying another source…</string>
     <string name="downloads_fork_stalled_no_alternative">No data from this source for %1$d min, and no other source was found. Retry later or pick one.</string>
+    <string name="downloads_fork_office_auto_title">Download through OFFICE</string>
+    <string name="downloads_fork_office_auto_description">OFFICE finds the source, shrinks it and sends it here</string>
+    <string name="downloads_fork_office_searching">Finding a source…</string>
+    <string name="downloads_fork_office_downloading_source">OFFICE downloading · %1$s · %2$s</string>
+    <string name="downloads_fork_office_shrinking">Shrinking… %1$s</string>
+    <string name="downloads_fork_office_auto_queued">Downloading through OFFICE. It will arrive here when ready.</string>
+    <string name="downloads_fork_office_auto_queued_count">%1$d downloads sent to OFFICE. They will arrive here when ready.</string>
+    <string name="downloads_fork_office_auto_nothing">Already downloaded or downloading</string>
+    <string name="downloads_fork_office_action_download">Download</string>
 </resources>

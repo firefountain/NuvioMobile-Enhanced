@@ -46,10 +46,20 @@ data class OfficeLink(
     val delivered: Boolean = false,
     /** Devices this download is meant for; empty = every device of the profile. */
     val targetDeviceIds: List<String> = emptyList(),
+    /** Fork (firefountain): OFFICE picks the source itself (contract v1.3 "auto" source). */
+    val auto: Boolean = false,
+    /** Safe description of the source OFFICE picked, e.g. "Deepbrid · Usenet · 1.38 GB". */
+    val sourceLabel: String? = null,
+    /** Which source OFFICE is trying (1 = first choice). */
+    val attempt: Int? = null,
+    /** Output preset to ask for; null = OFFICE's standard 720p-hevc. */
+    val quality: String? = null,
 )
 
 object OfficeJobState {
     const val SUBMITTING = "submitting"
+    /** v1.3: OFFICE is looking for a source for an auto job. */
+    const val SEARCHING = "searching"
     const val QUEUED = "queued"
     const val DOWNLOADING = "downloading"
     const val TRANSCODING = "transcoding"
@@ -96,7 +106,12 @@ internal data class OfficeDevicesResponse(val devices: List<OfficeDevice> = empt
 internal data class OfficeRelayManifestField(val version: Int = 1, val api: String, val profile: String? = null)
 
 @Serializable
-internal data class OfficeSourceDto(val url: String, val headers: Map<String, String> = emptyMap())
+internal data class OfficeSourceDto(
+    val url: String? = null,
+    val headers: Map<String, String>? = null,
+    /** v1.3: `{"auto": true}` asks OFFICE to find the source itself. */
+    val auto: Boolean? = null,
+)
 
 @Serializable
 internal data class OfficeMetaDto(
@@ -121,7 +136,7 @@ internal data class OfficeCreateJobRequest(
     val clientJobId: String,
     val source: OfficeSourceDto,
     val meta: OfficeMetaDto,
-    val quality: String = "720p-hevc",
+    val quality: String = OfficeQuality.HEVC_720P,
     val subtitles: List<OfficeSubtitleDto> = emptyList(),
     /** Devices that should receive the file; empty = every device of the profile. */
     val targetDeviceIds: List<String> = emptyList(),
@@ -149,6 +164,8 @@ internal data class OfficeJobDto(
     val file: OfficeFileDto? = null,
     val deliveredTo: List<String> = emptyList(),
     val targetDeviceIds: List<String> = emptyList(),
+    val sourceLabel: String? = null,
+    val attempt: Int? = null,
 )
 
 @Serializable
@@ -173,6 +190,7 @@ object OfficeRelay {
     private const val ACTIVE_SYNC_INTERVAL_MS = 20_000L
     private const val IDLE_SYNC_INTERVAL_MS = 5 * 60_000L
     private const val DISCOVERY_TTL_MS = 60 * 60_000L
+    private const val HEALTH_TTL_MS = 10 * 60_000L
 
     internal val json = Json { ignoreUnknownKeys = true; encodeDefaults = true; explicitNulls = false }
 
@@ -190,6 +208,15 @@ object OfficeRelay {
 
     private val _lastError = MutableStateFlow<String?>(null)
     val lastError: StateFlow<String?> = _lastError.asStateFlow()
+
+    private val _reachable = MutableStateFlow(false)
+    /** Whether the last sync with OFFICE succeeded. */
+    val reachable: StateFlow<Boolean> = _reachable.asStateFlow()
+
+    private val _features = MutableStateFlow<Set<String>>(emptySet())
+    /** Optional features OFFICE reported in its health (v1.3), e.g. [OfficeFeature.AUTO_SOURCE]. */
+    val features: StateFlow<Set<String>> = _features.asStateFlow()
+    private var healthCheckedAtMs = 0L
 
     fun start() {
         if (started) return
@@ -231,6 +258,9 @@ object OfficeRelay {
 
     fun onProfileChanged() {
         _endpoint.value = null
+        _reachable.value = false
+        _features.value = emptySet()
+        healthCheckedAtMs = 0L
         discoveredAtMs = 0L
         syncSoon()
     }
@@ -300,6 +330,7 @@ object OfficeRelay {
         discoveredForProfile = profileId
         discoveredAtMs = now
         _endpoint.value = endpoint
+        healthCheckedAtMs = 0L
         InAppLogger.info(TAG, "OFFICE ready for profile ${endpoint.profileName}")
         return endpoint
     }
@@ -345,19 +376,37 @@ object OfficeRelay {
             val profile = ProfileRepository.activeProfileId
             runCatching {
                 val endpoint = discover() ?: return
+                refreshHealth(endpoint)
                 uploadAddons(endpoint)
                 retryPendingCancels(endpoint)
                 submitPending(endpoint)
                 pullJobs(endpoint, profile)
                 reportDeliveries(endpoint)
                 _lastError.value = null
+                _reachable.value = true
             }.onFailure { error ->
                 // Usually: not on home Wi-Fi / ZeroTier. Not an error for the downloads themselves.
                 InAppLogger.warn(TAG, "OFFICE sync failed: ${error.message ?: error::class.simpleName}")
                 _lastError.value = error.message
+                _reachable.value = false
                 markUnreachable("Waiting for OFFICE (home Wi-Fi or ZeroTier)")
             }
         }
+    }
+
+    /** Reads OFFICE's optional features; an older OFFICE without them simply reports none. */
+    private suspend fun refreshHealth(endpoint: OfficeEndpoint) {
+        val now = DownloadsClock.nowEpochMs()
+        if (healthCheckedAtMs != 0L && now - healthCheckedAtMs < HEALTH_TTL_MS) return
+        val response = httpRequestRaw("GET", "${endpoint.api}/health", mapOf("Accept" to "application/json"), "")
+        val features = if (response.status in 200..299) {
+            parseOfficeHealth(response.body)?.features.orEmpty().toSet()
+        } else {
+            emptySet()
+        }
+        healthCheckedAtMs = now
+        if (features != _features.value) InAppLogger.info(TAG, "OFFICE features: ${features.sorted().joinToString().ifEmpty { "none" }}")
+        _features.value = features
     }
 
     private fun markUnreachable(message: String) {
@@ -377,13 +426,18 @@ object OfficeRelay {
         }
         for (item in pending) {
             val link = item.office ?: continue
-            val request = OfficeCreateJobRequest(
-                clientJobId = link.clientJobId,
-                source = OfficeSourceDto(item.sourceUrl, item.sourceHeaders),
-                meta = item.toOfficeMeta(),
-                subtitles = item.sourceSubtitles.map { OfficeSubtitleDto(it.url, it.language, it.name) },
-                targetDeviceIds = link.targetDeviceIds,
-            )
+            val request = if (link.auto) {
+                buildOfficeAutoJobRequest(item, link, _features.value)
+            } else {
+                OfficeCreateJobRequest(
+                    clientJobId = link.clientJobId,
+                    source = OfficeSourceDto(item.sourceUrl, item.sourceHeaders),
+                    meta = item.toOfficeMeta(),
+                    quality = link.quality ?: OfficeQuality.HEVC_720P,
+                    subtitles = item.sourceSubtitles.map { OfficeSubtitleDto(it.url, it.language, it.name) },
+                    targetDeviceIds = link.targetDeviceIds,
+                )
+            }
             val response = httpRequestRaw(
                 method = "POST",
                 url = "${endpoint.api}/jobs",
@@ -391,7 +445,7 @@ object OfficeRelay {
                 body = json.encodeToString(OfficeCreateJobRequest.serializer(), request),
             )
             if (response.status !in 200..299) {
-                val message = "OFFICE refused the download (HTTP ${response.status})"
+                val message = officeErrorMessage(response.body) ?: "OFFICE refused the download (HTTP ${response.status})"
                 InAppLogger.warn(TAG, "${item.id}: $message")
                 DownloadsRepository.applyOfficeFailure(item.id, message)
                 continue
@@ -519,4 +573,6 @@ internal fun OfficeLink.mergedWith(job: OfficeJobDto): OfficeLink = copy(
     state = job.state,
     progress = job.progress.toFloat().coerceIn(0f, 1f),
     message = job.message,
+    sourceLabel = job.sourceLabel ?: sourceLabel,
+    attempt = job.attempt ?: attempt,
 )

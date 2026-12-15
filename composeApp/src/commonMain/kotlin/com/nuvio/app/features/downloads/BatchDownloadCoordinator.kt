@@ -27,6 +27,12 @@ import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import com.nuvio.app.core.ui.NuvioToastController
+import nuvio.composeapp.generated.resources.Res
+import nuvio.composeapp.generated.resources.downloads_fork_office_auto_nothing
+import nuvio.composeapp.generated.resources.downloads_fork_office_auto_queued
+import nuvio.composeapp.generated.resources.downloads_fork_office_auto_queued_count
+import org.jetbrains.compose.resources.getString
 
 enum class EpisodePlanStatus {
     AlreadyDownloaded,
@@ -73,6 +79,8 @@ data class BatchDownloadPlan(
     val visibleSeason: Int = availableSeasons.firstOrNull() ?: 0,
     val seasonPlans: Map<Int, PlannedSeasonEpisodes> = emptyMap(),
     val isSingleTitle: Boolean = false,
+    /** Fork (firefountain): Download sends the selection to OFFICE, which finds the sources. */
+    val officeAuto: Boolean = false,
 ) {
     val totalSelectedCount: Int
         get() = selectedEpisodeKeys.size
@@ -186,6 +194,8 @@ object BatchDownloadCoordinator {
         val isMovie = meta.type.equals("movie", ignoreCase = true)
         val hasEpisodes = meta.videos.any { it.season != null || it.episode != null }
         val isSingleTitle = isMovie || !hasEpisodes || meta.videos.count { it.episode != null } <= 1
+        // Fork (firefountain): with "Download through OFFICE" no sources are loaded here.
+        val officeAuto = OfficeAutoMode.isActive()
 
         if (isSingleTitle) {
             val singleVideo = meta.videos.firstOrNull { it.episode != null }
@@ -207,7 +217,12 @@ object BatchDownloadCoordinator {
                 seasonsToSource = listOf(targetSeason),
                 visibleSeason = targetSeason,
                 isSingleTitle = true,
+                officeAuto = officeAuto,
             )
+            if (officeAuto) {
+                queueOfficeAutoPlan()
+                return
+            }
             loadSourcesForSeason(targetSeason)
             return
         }
@@ -232,6 +247,7 @@ object BatchDownloadCoordinator {
             episodesBySeason = episodesBySeason,
             seasonsToSource = allSeasonNumbers,
             visibleSeason = if (season in allSeasonNumbers) season else allSeasonNumbers.first(),
+            officeAuto = officeAuto,
         )
     }
 
@@ -292,6 +308,11 @@ object BatchDownloadCoordinator {
         val plan = _activePlan.value ?: return
         val seasonsToSource = plan.availableSeasons.filter(plan::isSeasonSelected)
         if (seasonsToSource.isEmpty()) return
+        if (plan.officeAuto) {
+            _activePlan.update { it?.copy(seasonsToSource = seasonsToSource) }
+            queueOfficeAutoPlan()
+            return
+        }
 
         _activePlan.update {
             it?.copy(
@@ -467,6 +488,46 @@ object BatchDownloadCoordinator {
         return BatchQueueResult.Queued
     }
 
+    /**
+     * Fork (firefountain): closes the dialog and hands every selected episode (or the movie) to
+     * OFFICE, which finds, shrinks and sends each one. Nothing is loaded in the app.
+     */
+    private fun queueOfficeAutoPlan() {
+        val plan = _activePlan.value ?: return
+        DownloadsRepository.ensureLoaded()
+        val targets = planOfficeAutoQueue(plan, DownloadsRepository.uiState.value.items)
+        closePlan()
+        val queued = targets.count { (season, episode) ->
+            val target = plan.meta.batchTargetFor(episode, season)
+            val details = episode.takeUnless { target.isSingleTitle }
+            DownloadsRepository.enqueueOfficeAuto(
+                contentType = plan.meta.type,
+                videoId = target.streamVideoId,
+                parentMetaId = plan.meta.id,
+                parentMetaType = plan.meta.type,
+                title = plan.meta.name,
+                logo = plan.meta.logo,
+                poster = plan.meta.poster,
+                background = plan.meta.background,
+                seasonNumber = target.season,
+                episodeNumber = target.episode,
+                episodeTitle = details?.title,
+                episodeThumbnail = details?.thumbnail,
+                episodeOverview = details?.overview,
+                showMeta = plan.meta,
+            )
+        }
+        scope.launch {
+            NuvioToastController.show(
+                when (queued) {
+                    0 -> getString(Res.string.downloads_fork_office_auto_nothing)
+                    1 -> getString(Res.string.downloads_fork_office_auto_queued)
+                    else -> getString(Res.string.downloads_fork_office_auto_queued_count, queued)
+                },
+            )
+        }
+    }
+
     fun closePlan() {
         planJob?.cancel()
         planJob = null
@@ -478,3 +539,17 @@ object BatchDownloadCoordinator {
         BatchDownloadQueuer.clearLocalState()
     }
 }
+
+/**
+ * Fork (firefountain): the episodes (season, episode) a "Download through OFFICE" plan sends, in
+ * order: the selected ones (or the single title) not already downloading or downloaded here.
+ */
+internal fun planOfficeAutoQueue(plan: BatchDownloadPlan, currentDownloads: List<DownloadItem>): List<Pair<Int, MetaVideo>> =
+    plan.seasonsToSource
+        .flatMap { season ->
+            plan.episodesBySeason[season].orEmpty()
+                .filter { plan.isSingleTitle || it.batchKey(season) in plan.selectedEpisodeKeys }
+                .filterNot { isBatchEpisodeUnavailable(currentDownloads, plan.meta.id, it, season) }
+                .map { season to it }
+        }
+        .sortedWith(compareBy({ it.second.season ?: it.first }, { it.second.episode ?: 0 }))

@@ -265,6 +265,9 @@ fun StreamsScreen(
     // Fork (firefountain): downloads can be sent to an OFFICE device instead of this one.
     val startStreamDownload: (StreamItem, Boolean, List<String>) -> Unit = { stream, viaOffice, officeTargets ->
         fun enqueueDownload(downloadStream: StreamItem) {
+            // Fork (firefountain): with "Download through OFFICE", this exact stream goes through OFFICE to this device.
+            val throughOffice = !viaOffice &&
+                com.nuvio.app.features.downloads.OfficeAutoMode.routesStreamDownload(downloadStream.playableDirectUrl)
             val result = DownloadsRepository.enqueueFromStream(
                 contentType = type,
                 videoId = videoId,
@@ -280,10 +283,21 @@ fun StreamsScreen(
                 episodeThumbnail = episodeThumbnail,
                 stream = downloadStream,
                 episodeOverview = episodeOverview,
-                viaOffice = viaOffice,
-                officeTargetDeviceIds = officeTargets,
+                viaOffice = viaOffice || throughOffice,
+                officeTargetDeviceIds = if (throughOffice) listOf(OfficeRelay.thisDeviceId()) else officeTargets,
+                officeQuality = if (throughOffice) com.nuvio.app.features.downloads.OfficeAutoMode.quality() else null,
             )
-            NuvioToastController.show(result.toastMessage())
+            if (throughOffice && result.isSuccess) {
+                downloadScope.launch {
+                    NuvioToastController.show(
+                        org.jetbrains.compose.resources.getString(
+                            nuvio.composeapp.generated.resources.Res.string.downloads_fork_sent_to_office,
+                        ),
+                    )
+                }
+            } else {
+                NuvioToastController.show(result.toastMessage())
+            }
         }
         if (stream.needsServerPreparation) {
             downloadScope.launch {
