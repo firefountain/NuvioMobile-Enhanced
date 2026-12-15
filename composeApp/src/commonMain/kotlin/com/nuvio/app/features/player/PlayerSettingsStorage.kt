@@ -61,6 +61,12 @@ internal expect object PlayerSettingsStorage {
     fun saveSwipeToSeekEnabled(enabled: Boolean)
     fun loadSeekPreviewEnabled(): Boolean?
     fun saveSeekPreviewEnabled(enabled: Boolean)
+    fun loadSeekPreviewMakers(): Int?
+    fun saveSeekPreviewMakers(count: Int)
+    fun loadSeekPreviewMobileDataEnabled(): Boolean?
+    fun saveSeekPreviewMobileDataEnabled(enabled: Boolean)
+    fun loadSeekPreviewDetailedLogsEnabled(): Boolean?
+    fun saveSeekPreviewDetailedLogsEnabled(enabled: Boolean)
     fun loadMovieRecommendationsEnabled(): Boolean?
     fun saveMovieRecommendationsEnabled(enabled: Boolean)
     fun loadAutoShowSubtitlesOnRewindEnabled(): Boolean?
