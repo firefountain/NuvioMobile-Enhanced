@@ -156,13 +156,13 @@ class DownloadTransferPolicyTest {
         assertFalse(ResourceValidators().canValidateResume)
     }
 
-    @Test fun resumeSupportNeedsRangesAndAValidator() {
-        val strong = ResourceValidators(etag = "\"v1\"")
-        assertTrue(RangeResumeValidator.supportsResume(200, "bytes", strong))
-        assertFalse(RangeResumeValidator.supportsResume(200, null, strong))
-        assertFalse(RangeResumeValidator.supportsResume(200, "none", strong))
-        assertFalse(RangeResumeValidator.supportsResume(200, "bytes", ResourceValidators()))
-        assertTrue(RangeResumeValidator.supportsResume(206, null, strong))
+    @Test fun resumeSupportFollowsByteRangesNotValidators() {
+        assertTrue(RangeResumeValidator.supportsResume(200, "bytes"))
+        assertTrue(RangeResumeValidator.supportsResume(200, " Bytes "))
+        assertFalse(RangeResumeValidator.supportsResume(200, null))
+        assertFalse(RangeResumeValidator.supportsResume(200, "none"))
+        // A server that answered a range request has proven it can resume.
+        assertTrue(RangeResumeValidator.supportsResume(206, null))
     }
 
     // ---------------------------------------------------------------- Range responses

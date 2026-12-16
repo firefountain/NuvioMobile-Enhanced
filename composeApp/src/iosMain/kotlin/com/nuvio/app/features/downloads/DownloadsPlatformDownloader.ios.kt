@@ -105,7 +105,8 @@ fun handleDownloadsBackgroundEvents(
     completionHandler: () -> Unit,
 ) {
     backgroundSessionCompletionHandlers[identifier] = completionHandler
-    IosBackgroundDownloads.bootstrap()
+    // Fork (firefountain): multi-connection parts run in their own background session.
+    if (identifier == SEGMENT_SESSION_IDENTIFIER) IosSegmentedDownloads.bootstrap() else IosBackgroundDownloads.bootstrap()
 }
 
 /**
@@ -115,6 +116,7 @@ fun handleDownloadsBackgroundEvents(
  */
 fun startDownloadsBackgroundSession() {
     IosBackgroundDownloads.bootstrap()
+    IosSegmentedDownloads.bootstrap()
 }
 
 fun pauseDownloadsForAppBackground() {
@@ -155,14 +157,18 @@ internal actual object DownloadsPlatformDownloader {
         onPaused: () -> Unit,
         onQueued: () -> Unit,
     ): DownloadsTaskHandle {
-        prepareDownloadSubtitles(request.item.id, request)
+        // Fork (firefountain): OFFICE names its subtitle files only once the file is ready; a held
+        // wait-file download saves them when it completes (DownloadsRepository).
+        if (!request.item.isOfficeWait) prepareDownloadSubtitles(request.item.id, request)
         // Torrent streams are served by the in-app P2P engine, which the background session cannot
         // reach: it transfers out of process and keeps running while the app is suspended, with no
         // engine to read from. Those downloads therefore always run in-app, as upstream does.
         if (legacyDownloadsEnabled() || request.item.torrentSource != null) {
             return startLegacyDownload(request, onProgress, onSuccess, onFailure)
         }
-        IosBackgroundDownloads.start(
+        // Fork (firefountain): large files whose server serves byte ranges download over several
+        // connections; everything else is handed on to IosBackgroundDownloads unchanged.
+        IosSegmentedDownloads.start(
             downloadId = request.item.id,
             request = request,
             callbacks = DownloadCallbacks(onProgress, onSuccess, onFailure),
@@ -197,6 +203,7 @@ internal actual object DownloadsPlatformDownloader {
                 }
         }
         IosBackgroundDownloads.noteRestoredStatus(item.id, item.status)
+        IosSegmentedDownloads.noteRestoredStatus(item.id, item.status)
         return if (item.status == DownloadStatus.Downloading) {
             item.copy(errorMessage = null, transfer = item.transfer.copy(phase = DownloadPhase.Resuming.name))
         } else {
@@ -229,6 +236,7 @@ internal actual object DownloadsPlatformDownloader {
                 DownloadSubtitleStorage(uri).remove()
             }
             IosBackgroundDownloads.discard(destinationFileName)
+            IosSegmentedDownloads.discard(destinationFileName)
             removePathIfExists("$destinationPath.part")
         }
 
@@ -274,7 +282,7 @@ private class IosDownloadsTaskHandle(
 ) : DownloadsTaskHandle {
     override fun cancel() {
         cancelDownloadSubtitles(downloadId)
-        IosBackgroundDownloads.cancel(downloadId)
+        if (!IosSegmentedDownloads.cancel(downloadId)) IosBackgroundDownloads.cancel(downloadId)
     }
 }
 
@@ -747,7 +755,7 @@ internal class LegacyDownloadDelegate(
                 // Validators for this exact response, so a later resume can prove it is the same file.
                 val validators = ResourceValidators(etag, lastModified, totalBytesForResponse)
                 val acceptRanges = http?.valueForHTTPHeaderField("Accept-Ranges")
-                val resumable = RangeResumeValidator.supportsResume(statusCode, acceptRanges, validators)
+                val resumable = RangeResumeValidator.supportsResume(statusCode, acceptRanges)
                 IosTransferJournal.update(downloadId) {
                     it.copy(validators = validators, totalBytes = totalBytesForResponse, resumeSupported = resumable)
                 }

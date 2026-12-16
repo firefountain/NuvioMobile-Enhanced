@@ -12,6 +12,8 @@ import kotlinx.coroutines.flow.asStateFlow
  */
 object DownloadsSettingsRepository {
     private const val PREFERRED_RESOLUTION_KEY = "preferred_download_resolution"
+    private const val MAX_EPISODE_SIZE_KEY = "fork_download_max_episode_size"
+    private const val OFFICE_AUTO_KEY = "fork_download_office_auto"
     private const val BACKGROUND_DOWNLOADS_KEY = "ios_background_downloads"
     private const val SMART_ENABLED_KEY = "smart_downloads_enabled"
     private const val SMART_AUTO_DELETE_KEY = "smart_downloads_auto_delete_watched"
@@ -31,6 +33,14 @@ object DownloadsSettingsRepository {
 
     private val _preferredResolution = MutableStateFlow(DownloadPreferredResolution.DEFAULT)
     val preferredResolution: StateFlow<DownloadPreferredResolution> = _preferredResolution.asStateFlow()
+
+    // Fork (firefountain): size limit for sources picked automatically (season and Smart downloads).
+    private val _maxEpisodeSize = MutableStateFlow(DownloadMaxEpisodeSize.DEFAULT)
+    val maxEpisodeSize: StateFlow<DownloadMaxEpisodeSize> = _maxEpisodeSize.asStateFlow()
+
+    // Fork (firefountain): "Download through OFFICE": OFFICE finds the source (see OfficeAutoMode).
+    private val _officeAuto = MutableStateFlow(true)
+    val officeAuto: StateFlow<Boolean> = _officeAuto.asStateFlow()
 
     private val _concurrencyLimits = MutableStateFlow(
         DownloadConcurrencyLimit.entries.associateWith { it.defaultValue },
@@ -57,6 +67,8 @@ object DownloadsSettingsRepository {
         _allowMobileDataDownloads.value = DownloadsSettingsStorage.loadAllowMobileDataDownloads() ?: false
         _showDownloadButton.value = DownloadsSettingsStorage.loadShowDownloadButton() ?: true
         _preferredResolution.value = DownloadPreferredResolution.fromStorage(DownloadsSettingsStorage.loadString(PREFERRED_RESOLUTION_KEY))
+        _maxEpisodeSize.value = DownloadMaxEpisodeSize.fromStorage(DownloadsSettingsStorage.loadString(MAX_EPISODE_SIZE_KEY))
+        _officeAuto.value = DownloadsSettingsStorage.loadString(OFFICE_AUTO_KEY)?.let { it == "true" } ?: true
         _concurrencyLimits.value = DownloadConcurrencyLimit.entries.associateWith { limit ->
             DownloadsSettingsStorage.loadInt(limit.storageKey)?.let(limit::clamp) ?: limit.defaultValue
         }
@@ -181,6 +193,20 @@ object DownloadsSettingsRepository {
         if (_preferredResolution.value == resolution) return
         _preferredResolution.value = resolution
         DownloadsSettingsStorage.saveString(PREFERRED_RESOLUTION_KEY, resolution.name)
+    }
+
+    fun setMaxEpisodeSize(size: DownloadMaxEpisodeSize) {
+        ensureLoaded()
+        if (_maxEpisodeSize.value == size) return
+        _maxEpisodeSize.value = size
+        DownloadsSettingsStorage.saveString(MAX_EPISODE_SIZE_KEY, size.name)
+    }
+
+    fun setOfficeAuto(enabled: Boolean) {
+        ensureLoaded()
+        if (_officeAuto.value == enabled) return
+        _officeAuto.value = enabled
+        DownloadsSettingsStorage.saveString(OFFICE_AUTO_KEY, enabled.toString())
     }
 
     fun concurrencyLimit(limit: DownloadConcurrencyLimit): Int {

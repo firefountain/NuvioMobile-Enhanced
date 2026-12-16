@@ -555,6 +555,43 @@ object SmartDownloadsManager {
                 )
                 val target = lookupMeta.batchTargetFor(nextVideo, nextSeason)
                 attemptedEpisode = nextSeason to nextEpisodeNumber
+                // Fork (firefountain): with "Download through OFFICE", OFFICE finds the source.
+                if (OfficeAutoMode.isActive()) {
+                    outcome = withContext(Dispatchers.Main.immediate) {
+                        if (!isCurrentSession(generation, request.profileId) ||
+                            !DownloadsSettingsRepository.smartDownloads.value.autoDownloadNext
+                        ) {
+                            SmartNextAttemptOutcome.DEFERRED_OFFLINE
+                        } else if (hasActiveOrCompletedDownload(DownloadsRepository.uiState.value.items, parentMetaId, nextSeason, nextEpisodeNumber)) {
+                            SmartNextAttemptOutcome.ALREADY_DOWNLOADED
+                        } else if (DownloadsRepository.enqueueOfficeAuto(
+                                contentType = lookupMeta.type,
+                                videoId = target.streamVideoId,
+                                parentMetaId = lookupMeta.id,
+                                parentMetaType = lookupMeta.type,
+                                title = lookupMeta.name,
+                                logo = lookupMeta.logo,
+                                poster = lookupMeta.poster,
+                                background = lookupMeta.background,
+                                seasonNumber = target.season,
+                                episodeNumber = target.episode,
+                                episodeTitle = nextVideo.title,
+                                episodeThumbnail = nextVideo.thumbnail,
+                                episodeOverview = nextVideo.overview,
+                                showMeta = realMeta,
+                            )
+                        ) {
+                            InAppLogger.info("Downloads/Smart", "Sent S${nextSeason}E${nextEpisodeNumber} of ${lookupMeta.name} to OFFICE")
+                            runCatching {
+                                getString(Res.string.smart_downloads_queued_toast, nextSeason, nextEpisodeNumber)
+                            }.getOrNull()?.let(NuvioToastController::show)
+                            SmartNextAttemptOutcome.QUEUED
+                        } else {
+                            SmartNextAttemptOutcome.ALREADY_DOWNLOADED
+                        }
+                    }
+                    return
+                }
                 val streams = runCatchingUnlessCancelled {
                     loadSmartDownloadStreams(
                         type = lookupMeta.type,
@@ -815,17 +852,21 @@ internal fun rankSmartDownloadCandidates(
     preferredResolution: DownloadPreferredResolution,
     preferredBingeGroup: String?,
     maxCandidates: Int = MAX_SMART_DOWNLOAD_CANDIDATES,
+    maxSizeBytes: Long? = DownloadsSettingsRepository.maxEpisodeSize.value.bytes,
 ): List<StreamItem> {
     if (streams.isEmpty() || maxCandidates <= 0) return emptyList()
     val result = mutableListOf<StreamItem>()
     val remaining = streams.toMutableList()
     val bingeKey = preferredBingeGroup?.trim()?.takeIf { it.isNotEmpty() }
     if (bingeKey != null) {
+        // Fork (firefountain): a torrent with almost no seeders does not count as a binge match; it
+        // would keep the next episode on a source that may never deliver.
         val bingeRemaining = remaining.filter {
-            it.behaviorHints.bingeGroup?.trim()?.equals(bingeKey, ignoreCase = true) == true
+            it.behaviorHints.bingeGroup?.trim()?.equals(bingeKey, ignoreCase = true) == true &&
+                StreamSourcePrefillSelector.reliability(it) != StreamSourcePrefillSelector.SourceReliability.DeadTorrent
         }.toMutableList()
         while (result.size < maxCandidates && bingeRemaining.isNotEmpty()) {
-            val pick = StreamSourcePrefillSelector.selectForBatch(bingeRemaining, preferredResolution)?.stream ?: break
+            val pick = StreamSourcePrefillSelector.selectForBatch(bingeRemaining, preferredResolution, maxSizeBytes)?.stream ?: break
             val bingeIdx = bingeRemaining.indexOfFirst { it === pick }
             if (bingeIdx < 0) break
             bingeRemaining.removeAt(bingeIdx)
@@ -835,7 +876,7 @@ internal fun rankSmartDownloadCandidates(
         }
     }
     while (result.size < maxCandidates && remaining.isNotEmpty()) {
-        val pick = StreamSourcePrefillSelector.selectForBatch(remaining, preferredResolution)?.stream ?: break
+        val pick = StreamSourcePrefillSelector.selectForBatch(remaining, preferredResolution, maxSizeBytes)?.stream ?: break
         val remIdx = remaining.indexOfFirst { it === pick }
         if (remIdx < 0) break
         remaining.removeAt(remIdx)

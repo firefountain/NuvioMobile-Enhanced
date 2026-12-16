@@ -67,4 +67,39 @@ class DownloadQueuePolicyTest {
         val policy = DownloadQueuePolicy(3, 2, 1, true)
         assertEquals("older", policy.nextToStart(items)?.id)
     }
+
+    // Fork (firefountain): OFFICE wait-file downloads.
+    private val waitUrl = "http://10.242.133.206:8792/p/tok/api/v1/jobs/j_01J00000000000000000000000/file?wait=1200"
+
+    private fun officeItem(id: String, status: DownloadStatus = DownloadStatus.Queued, held: Boolean, state: String = OfficeJobState.TRANSCODING) =
+        item(id, status).copy(
+            sourceUrl = if (held) waitUrl else "",
+            office = OfficeLink(clientJobId = id, jobId = "j_01J00000000000000000000000", state = state, waitUrl = if (held) waitUrl else null),
+        )
+
+    @Test fun `office job without a held request never starts`() {
+        assertEquals(null, DownloadQueuePolicy(3, 2, 2, true).nextToStart(listOf(officeItem("a", held = false))))
+    }
+
+    @Test fun `held office request starts even when every slot is taken`() {
+        val running = listOf(item("r1", DownloadStatus.Downloading), item("r2", DownloadStatus.Downloading))
+        val held = officeItem("h", held = true)
+        assertEquals("h", DownloadQueuePolicy(2, 2, 2, true).nextToStart(running + held)?.id)
+    }
+
+    @Test fun `held office requests do not take a slot while office works`() {
+        val waiting = (1..4).map { officeItem("w$it", DownloadStatus.Downloading, held = true) }
+        assertEquals("q", DownloadQueuePolicy(1, 1, 1, true).nextToStart(waiting + item("q"))?.id)
+    }
+
+    @Test fun `held office request still obeys the network policy`() {
+        assertEquals(null, DownloadQueuePolicy(3, 2, 2, false).nextToStart(listOf(officeItem("h", held = true))))
+    }
+
+    @Test fun `wait file urls are recognised`() {
+        assertEquals(waitUrl, officeWaitFileUrl("http://10.242.133.206:8792/p/tok/api/v1/", "j_01J00000000000000000000000"))
+        assertTrue(isOfficeWaitFileUrl(waitUrl))
+        assertFalse(isOfficeWaitFileUrl("http://10.242.133.206:8792/p/tok/files/j_01J00000000000000000000000/a.mp4"))
+        assertFalse(isOfficeWaitFileUrl("https://example.test/video.mkv"))
+    }
 }

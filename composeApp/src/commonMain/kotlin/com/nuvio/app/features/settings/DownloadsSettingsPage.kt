@@ -25,9 +25,12 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nuvio.app.features.downloads.DownloadConcurrencyLimit
 import com.nuvio.app.features.downloads.DownloadPreferredResolution
+import com.nuvio.app.features.downloads.DownloadMaxEpisodeSize
 import com.nuvio.app.features.downloads.DownloadsSettingsRepository
 import com.nuvio.app.isIos
 import nuvio.composeapp.generated.resources.smart_downloads_description
+import nuvio.composeapp.generated.resources.downloads_fork_office_auto_title
+import nuvio.composeapp.generated.resources.downloads_fork_office_auto_description
 import nuvio.composeapp.generated.resources.smart_downloads_title
 import nuvio.composeapp.generated.resources.smart_downloads_auto_next_title
 import nuvio.composeapp.generated.resources.smart_downloads_auto_delete_title
@@ -41,6 +44,7 @@ import nuvio.composeapp.generated.resources.downloads_allow_mobile_data_descript
 import nuvio.composeapp.generated.resources.downloads_allow_mobile_data_title
 import nuvio.composeapp.generated.resources.downloads_max_concurrent_shows_title
 import nuvio.composeapp.generated.resources.downloads_preferred_resolution_title
+import nuvio.composeapp.generated.resources.downloads_fork_max_size_title
 import nuvio.composeapp.generated.resources.downloads_show_download_button_description
 import nuvio.composeapp.generated.resources.downloads_show_download_button_title
 import nuvio.composeapp.generated.resources.settings_downloads_location_title
@@ -63,11 +67,19 @@ internal fun LazyListScope.downloadsSettingsContent(
         val allowMobileData by DownloadsSettingsRepository.allowMobileDataDownloads.collectAsStateWithLifecycle()
         val showDownloadButton by DownloadsSettingsRepository.showDownloadButton.collectAsStateWithLifecycle()
         val preferredResolution by DownloadsSettingsRepository.preferredResolution.collectAsStateWithLifecycle()
+        val maxEpisodeSize by DownloadsSettingsRepository.maxEpisodeSize.collectAsStateWithLifecycle()
         val concurrencyLimits by DownloadsSettingsRepository.concurrencyLimits.collectAsStateWithLifecycle()
         val backgroundDownloads by DownloadsSettingsRepository.backgroundDownloads.collectAsStateWithLifecycle()
         val smartDownloads by DownloadsSettingsRepository.smartDownloadsPreferences.collectAsStateWithLifecycle()
+        // Fork (firefountain): "Download through OFFICE", shown only when this profile's OFFICE can find sources.
+        val officeAuto by DownloadsSettingsRepository.officeAuto.collectAsStateWithLifecycle()
+        val officeEndpoint by com.nuvio.app.features.downloads.OfficeRelay.endpoint.collectAsStateWithLifecycle()
+        val officeFeatures by com.nuvio.app.features.downloads.OfficeRelay.features.collectAsStateWithLifecycle()
+        val officeAutoAvailable = officeEndpoint != null &&
+            com.nuvio.app.features.downloads.OfficeFeature.AUTO_SOURCE in officeFeatures
         var showPicker by remember { mutableStateOf(false) }
         var showResolutionDialog by remember { mutableStateOf(false) }
+        var showMaxSizeDialog by remember { mutableStateOf(false) }
         var showSmartTriggerDialog by remember { mutableStateOf(false) }
         var showSmartScopeDialog by remember { mutableStateOf(false) }
         var showSmartAddonsDialog by remember { mutableStateOf(false) }
@@ -79,6 +91,16 @@ internal fun LazyListScope.downloadsSettingsContent(
             isTablet = isTablet,
         ) {
             SettingsGroup(isTablet = isTablet) {
+                if (officeAutoAvailable) {
+                    SettingsSwitchRow(
+                        title = stringResource(Res.string.downloads_fork_office_auto_title),
+                        description = stringResource(Res.string.downloads_fork_office_auto_description),
+                        checked = officeAuto,
+                        isTablet = isTablet,
+                        onCheckedChange = DownloadsSettingsRepository::setOfficeAuto,
+                    )
+                    SettingsGroupDivider(isTablet = isTablet)
+                }
                 SettingsSwitchRow(
                     title = stringResource(Res.string.smart_downloads_title),
                     description = stringResource(Res.string.smart_downloads_description),
@@ -144,6 +166,13 @@ internal fun LazyListScope.downloadsSettingsContent(
                     description = stringResource(preferredResolution.label),
                     isTablet = isTablet,
                     onClick = { showResolutionDialog = true },
+                )
+                SettingsGroupDivider(isTablet = isTablet)
+                SettingsNavigationRow(
+                    title = stringResource(Res.string.downloads_fork_max_size_title),
+                    description = stringResource(maxEpisodeSize.label),
+                    isTablet = isTablet,
+                    onClick = { showMaxSizeDialog = true },
                 )
                 SettingsGroupDivider(isTablet = isTablet)
                 listOf(
@@ -281,6 +310,20 @@ internal fun LazyListScope.downloadsSettingsContent(
                     showResolutionDialog = false
                 },
                 onDismiss = { showResolutionDialog = false },
+            )
+        }
+
+        if (showMaxSizeDialog) {
+            SettingsChoiceDialog(
+                title = stringResource(Res.string.downloads_fork_max_size_title),
+                options = DownloadMaxEpisodeSize.entries,
+                selected = maxEpisodeSize,
+                label = { stringResource(it.label) },
+                onSelect = {
+                    DownloadsSettingsRepository.setMaxEpisodeSize(it)
+                    showMaxSizeDialog = false
+                },
+                onDismiss = { showMaxSizeDialog = false },
             )
         }
 
