@@ -53,6 +53,10 @@
 	</array>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Use biometric authentication to unlock your primary Nuvio profile.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_nuvio-relay._tcp</string>
+	</array>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Nuvio connects to media servers on your local network.</string>
 	<key>NSAppTransportSecurity</key>

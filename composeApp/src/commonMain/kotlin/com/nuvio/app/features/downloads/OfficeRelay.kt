@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -104,6 +105,26 @@ internal fun isOfficeWaitFileUrl(url: String): Boolean = officeWaitFilePattern.c
 
 /** OFFICE on the family ZeroTier network. Fork-private build, so the address is built in. */
 internal const val OFFICE_BASE_URL = "http://10.242.133.206:8792"
+
+/**
+ * Fork (firefountain): finds OFFICE on the home network. NuvioRelay v1.5 announces itself by Bonjour
+ * as `_nuvio-relay._tcp` with its address in the TXT record `base`, so devices without ZeroTier
+ * (family phones and iPads at home) reach it too.
+ */
+internal expect object OfficeLanDiscovery {
+    /** Base URLs (`http://ip:port`) OFFICE announces on the local network; empty when none answers in time. */
+    suspend fun find(timeoutMs: Long): List<String>
+}
+
+/** Addresses to try, best first: home network, then the one that worked last, then ZeroTier. */
+internal fun officeBaseCandidates(lan: List<String>, lastWorking: String?): List<String> =
+    (lan.map { it.trimEnd('/') }.filter(::isPlausibleOfficeBase) +
+        listOfNotNull(lastWorking?.trimEnd('/')?.takeIf(::isPlausibleOfficeBase)) +
+        OFFICE_BASE_URL).distinct()
+
+private val officeBasePattern = Regex("""^http://[0-9A-Za-z.-]{1,253}(:\d{1,5})?$""")
+
+internal fun isPlausibleOfficeBase(url: String): Boolean = officeBasePattern.matches(url)
 
 @Serializable
 internal data class OfficeProvisionRequest(
@@ -219,6 +240,10 @@ object OfficeRelay {
     private const val IDLE_SYNC_INTERVAL_MS = 5 * 60_000L
     private const val DISCOVERY_TTL_MS = 60 * 60_000L
     private const val HEALTH_TTL_MS = 10 * 60_000L
+    /** Fork (firefountain): device-wide; the OFFICE address (home network or ZeroTier) that answered last. */
+    private const val LAST_BASE_KEY = "office_last_base_url"
+    private const val LAN_DISCOVERY_TIMEOUT_MS = 2_500L
+    private const val PROVISION_TIMEOUT_MS = 8_000L
 
     internal val json = Json { ignoreUnknownKeys = true; encodeDefaults = true; explicitNulls = false }
 
@@ -328,7 +353,6 @@ object OfficeRelay {
             InAppLogger.info(TAG, "OFFICE setup waiting: not signed in to a Nuvio account")
             return null
         }
-        InAppLogger.info(TAG, "OFFICE setup: registering profile ${profile.name.ifBlank { "#${profile.profileIndex}" }} with $OFFICE_BASE_URL")
         val device = com.nuvio.app.core.auth.currentDeviceClientMetadata()
         val request = OfficeProvisionRequest(
             accountId = accountId,
@@ -338,15 +362,39 @@ object OfficeRelay {
             deviceName = "${profile.name.ifBlank { "Profile ${profile.profileIndex}" }} · ${device.deviceName}",
             platform = device.platform,
         )
-        val response = httpRequestRaw(
-            method = "POST",
-            url = "$OFFICE_BASE_URL/provision",
-            headers = mapOf("Content-Type" to "application/json", "Accept" to "application/json"),
-            body = json.encodeToString(OfficeProvisionRequest.serializer(), request),
-        )
-        if (response.status == 403) error("OFFICE belongs to another Nuvio account")
-        if (response.status !in 200..299) error("OFFICE answered HTTP ${response.status}")
-        val provisioned = json.decodeFromString(OfficeProvisionResponse.serializer(), response.body)
+        // Fork (firefountain): OFFICE on the home network (found by Bonjour, NuvioRelay v1.5) first, so
+        // devices without ZeroTier work at home; then the address that worked last; then ZeroTier.
+        val lan = runCatching { OfficeLanDiscovery.find(LAN_DISCOVERY_TIMEOUT_MS) }.getOrDefault(emptyList())
+        val candidates = officeBaseCandidates(lan, DownloadsSettingsStorage.loadString(LAST_BASE_KEY))
+        val body = json.encodeToString(OfficeProvisionRequest.serializer(), request)
+        var provisioned: OfficeProvisionResponse? = null
+        var lastProblem = "OFFICE did not answer (home Wi-Fi or ZeroTier)"
+        for (base in candidates) {
+            InAppLogger.info(TAG, "OFFICE setup: registering profile ${profile.name.ifBlank { "#${profile.profileIndex}" }} with $base")
+            val response = withTimeoutOrNull(PROVISION_TIMEOUT_MS) {
+                runCatching {
+                    httpRequestRaw(
+                        method = "POST",
+                        url = "$base/provision",
+                        headers = mapOf("Content-Type" to "application/json", "Accept" to "application/json"),
+                        body = body,
+                    )
+                }.getOrNull()
+            }
+            if (response == null) {
+                InAppLogger.info(TAG, "OFFICE not reachable at $base")
+                continue
+            }
+            if (response.status == 403) error("OFFICE belongs to another Nuvio account")
+            if (response.status !in 200..299) {
+                lastProblem = "OFFICE answered HTTP ${response.status}"
+                continue
+            }
+            provisioned = json.decodeFromString(OfficeProvisionResponse.serializer(), response.body)
+            DownloadsSettingsStorage.saveString(LAST_BASE_KEY, base)
+            break
+        }
+        if (provisioned == null) error(lastProblem)
         if (ProfileRepository.activeProfileId != profileId) return null
         val known = PluginRepository.uiState.value.repositories.any { it.manifestUrl == provisioned.pluginUrl }
         if (!known) {
@@ -415,6 +463,8 @@ object OfficeRelay {
             }.onFailure { error ->
                 // Usually: not on home Wi-Fi / ZeroTier. Not an error for the downloads themselves.
                 InAppLogger.warn(TAG, "OFFICE sync failed: ${error.message ?: error::class.simpleName}")
+                // Fork (firefountain): look for OFFICE again next time (home network <-> ZeroTier).
+                discoveredAtMs = 0L
                 _lastError.value = error.message
                 _reachable.value = false
                 markUnreachable("Waiting for OFFICE (home Wi-Fi or ZeroTier)")
