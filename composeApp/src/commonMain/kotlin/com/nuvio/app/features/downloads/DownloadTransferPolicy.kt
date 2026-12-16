@@ -350,11 +350,16 @@ object RangeResumeValidator {
         }
     }
 
-    /** Whether a response advertises enough to resume later (Accept-Ranges + a validator). */
-    fun supportsResume(statusCode: Int, acceptRanges: String?, validators: ResourceValidators): Boolean {
-        if (statusCode == 206) return validators.canValidateResume
-        val ranges = acceptRanges?.trim()?.lowercase()
-        return ranges == "bytes" && validators.canValidateResume
+    /**
+     * Whether the server accepts byte ranges, so a paused transfer can continue: a 206, or
+     * `Accept-Ranges: bytes`. This drives the "server can't resume" label only. Whether a partial
+     * file can be verified is decided per resume by [decide], and a resume that has to restart
+     * says why. Requiring an ETag or Last-Modified here labelled debrid hosts "can't resume"
+     * while their transfers resumed fine.
+     */
+    fun supportsResume(statusCode: Int, acceptRanges: String?): Boolean {
+        if (statusCode == 206) return true
+        return acceptRanges?.trim()?.lowercase() == "bytes"
     }
 }
 

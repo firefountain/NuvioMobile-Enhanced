@@ -673,10 +673,10 @@ internal class IosBackgroundDownloadsImpl : NSObject(), NSURLSessionDownloadDele
     ) {
         val id = transfer.downloadId
         val resumeSupported = response?.let {
-            RangeResumeValidator.supportsResume(it.statusCode, it.acceptRanges, it.validators)
+            RangeResumeValidator.supportsResume(it.statusCode, it.acceptRanges)
         }
         if (resumeSupported == false) {
-            InAppLogger.warn(TAG, "$id: server does not advertise resumable transfers (no Accept-Ranges/ETag/Last-Modified)")
+            InAppLogger.warn(TAG, "$id: server does not advertise byte ranges (no Accept-Ranges), so it cannot resume")
         }
         IosTransferJournal.update(id) { record ->
             record.copy(

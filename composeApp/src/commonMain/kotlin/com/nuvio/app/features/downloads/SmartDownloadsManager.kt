@@ -815,6 +815,7 @@ internal fun rankSmartDownloadCandidates(
     preferredResolution: DownloadPreferredResolution,
     preferredBingeGroup: String?,
     maxCandidates: Int = MAX_SMART_DOWNLOAD_CANDIDATES,
+    maxSizeBytes: Long? = DownloadsSettingsRepository.maxEpisodeSize.value.bytes,
 ): List<StreamItem> {
     if (streams.isEmpty() || maxCandidates <= 0) return emptyList()
     val result = mutableListOf<StreamItem>()
@@ -825,7 +826,7 @@ internal fun rankSmartDownloadCandidates(
             it.behaviorHints.bingeGroup?.trim()?.equals(bingeKey, ignoreCase = true) == true
         }.toMutableList()
         while (result.size < maxCandidates && bingeRemaining.isNotEmpty()) {
-            val pick = StreamSourcePrefillSelector.selectForBatch(bingeRemaining, preferredResolution)?.stream ?: break
+            val pick = StreamSourcePrefillSelector.selectForBatch(bingeRemaining, preferredResolution, maxSizeBytes)?.stream ?: break
             val bingeIdx = bingeRemaining.indexOfFirst { it === pick }
             if (bingeIdx < 0) break
             bingeRemaining.removeAt(bingeIdx)
@@ -835,7 +836,7 @@ internal fun rankSmartDownloadCandidates(
         }
     }
     while (result.size < maxCandidates && remaining.isNotEmpty()) {
-        val pick = StreamSourcePrefillSelector.selectForBatch(remaining, preferredResolution)?.stream ?: break
+        val pick = StreamSourcePrefillSelector.selectForBatch(remaining, preferredResolution, maxSizeBytes)?.stream ?: break
         val remIdx = remaining.indexOfFirst { it === pick }
         if (remIdx < 0) break
         remaining.removeAt(remIdx)

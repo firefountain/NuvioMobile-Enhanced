@@ -37,6 +37,7 @@ import com.nuvio.app.features.discord.DiscordRpcSettings
 import com.nuvio.app.features.discord.DiscordRpcStatus
 import com.nuvio.app.features.downloads.DownloadConcurrencyLimit
 import com.nuvio.app.features.downloads.DownloadPreferredResolution
+import com.nuvio.app.features.downloads.DownloadMaxEpisodeSize
 import com.nuvio.app.features.downloads.DownloadsSettingsRepository
 import com.nuvio.app.features.home.HomeCatalogSettingsRepository
 import com.nuvio.app.features.home.HomeCatalogSettingsSyncService
@@ -110,6 +111,7 @@ import kotlin.time.Clock
 
 internal object SettingsConfigTransfer {
     private const val PREFERRED_DOWNLOAD_RESOLUTION_KEY = "preferred_download_resolution"
+    private const val MAX_EPISODE_DOWNLOAD_SIZE_KEY = "fork_download_max_episode_size"
     private const val FORMAT = "nuvio_settings_config"
     private const val VERSION = 1
     private const val KEY_SETTINGS = "settings"
@@ -465,6 +467,7 @@ internal object SettingsConfigTransfer {
         put("smart_downloads_auto_download_next", DownloadsSettingsRepository.smartDownloadsPreferences.value.autoDownloadNext)
         put("smart_downloads_auto_download_trigger_percent", DownloadsSettingsRepository.smartDownloadsPreferences.value.autoDownloadTriggerPercent)
         put(PREFERRED_DOWNLOAD_RESOLUTION_KEY, DownloadsSettingsRepository.preferredResolution.value.name)
+        put(MAX_EPISODE_DOWNLOAD_SIZE_KEY, DownloadsSettingsRepository.maxEpisodeSize.value.name)
         DownloadConcurrencyLimit.entries.forEach { limit ->
             put(limit.storageKey, DownloadsSettingsRepository.concurrencyLimit(limit))
         }
@@ -487,6 +490,9 @@ internal object SettingsConfigTransfer {
         payload.int("smart_downloads_auto_download_trigger_percent")?.let(DownloadsSettingsRepository::setSmartAutoDownloadTriggerPercent)
         payload.string(PREFERRED_DOWNLOAD_RESOLUTION_KEY)?.let {
             DownloadsSettingsRepository.setPreferredResolution(DownloadPreferredResolution.fromStorage(it))
+        }
+        payload.string(MAX_EPISODE_DOWNLOAD_SIZE_KEY)?.let {
+            DownloadsSettingsRepository.setMaxEpisodeSize(DownloadMaxEpisodeSize.fromStorage(it))
         }
         DownloadConcurrencyLimit.entries.forEach { limit ->
             payload.int(limit.storageKey)?.let { DownloadsSettingsRepository.setConcurrencyLimit(limit, it) }
