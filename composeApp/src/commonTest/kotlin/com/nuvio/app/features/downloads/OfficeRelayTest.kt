@@ -54,4 +54,29 @@ class OfficeRelayTest {
         assertEquals("Ana", field.profile)
         assertTrue(field.api.endsWith("/api/v1"))
     }
+
+    // Fork (firefountain): home network first, then the address that worked last, then ZeroTier.
+    @Test
+    fun officeCandidatesPreferTheHomeNetwork() {
+        assertEquals(
+            listOf("http://192.168.1.20:8792", OFFICE_BASE_URL),
+            officeBaseCandidates(listOf("http://192.168.1.20:8792/"), OFFICE_BASE_URL),
+        )
+        assertEquals(
+            listOf("http://192.168.1.20:8792", OFFICE_BASE_URL),
+            officeBaseCandidates(emptyList(), "http://192.168.1.20:8792"),
+        )
+        assertEquals(listOf(OFFICE_BASE_URL), officeBaseCandidates(emptyList(), null))
+    }
+
+    @Test
+    fun announcedAddressesMustBePlainHttpBases() {
+        assertEquals(true, isPlausibleOfficeBase("http://192.168.1.20:8792"))
+        assertEquals(false, isPlausibleOfficeBase("https://evil.example/x"))
+        assertEquals(false, isPlausibleOfficeBase("http://192.168.1.20:8792/provision"))
+        assertEquals(
+            listOf(OFFICE_BASE_URL),
+            officeBaseCandidates(listOf("javascript:alert(1)", "http://a b"), "file:///etc"),
+        )
+    }
 }

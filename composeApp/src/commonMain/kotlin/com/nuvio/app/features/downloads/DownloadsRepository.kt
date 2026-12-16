@@ -868,7 +868,10 @@ object DownloadsRepository {
                 // Fork (firefountain): OFFICE v1.4 can hold the file request until it is done. Hand it
                 // to the system's background downloads now, while the app is open, and let iOS wait.
                 val waitUrl = officeWaitFileUrl(endpoint.api, job.id)
-                if (existing.office?.waitUrl == null && OfficeFeature.WAIT_FILE in OfficeRelay.features.value &&
+                // Also when a held request gave up and OFFICE is now reached another way (home Wi-Fi <-> ZeroTier).
+                val rearm = existing.office?.waitUrl == null ||
+                    (existing.isOfficeWait && existing.status == DownloadStatus.Failed && existing.office.waitUrl != waitUrl)
+                if (rearm && OfficeFeature.WAIT_FILE in OfficeRelay.features.value &&
                     existing.status != DownloadStatus.Paused
                 ) {
                     mutateItem(existing.id) { item ->
