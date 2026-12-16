@@ -655,6 +655,12 @@ internal class IosBackgroundDownloadsImpl : NSObject(), NSURLSessionDownloadDele
 
     private fun handleProgress(task: NSURLSessionDownloadTask, downloaded: Long, total: Long?, response: ResponseInfo?) {
         val transfer = activeFor(task) ?: return
+        // Fork (firefountain): OFFICE's "not ready yet" answer is a few bytes of JSON, not the file.
+        if (transfer.request?.sourceUrl?.let(::isOfficeWaitFileUrl) == true &&
+            ((task.response as? NSHTTPURLResponse)?.statusCode?.toInt() ?: 200) !in 200..299
+        ) {
+            return
+        }
         if (!transfer.receivedBytes || response != null) {
             val firstBytes = !transfer.receivedBytes
             transfer.receivedBytes = true
@@ -744,9 +750,13 @@ internal class IosBackgroundDownloadsImpl : NSObject(), NSURLSessionDownloadDele
                 }
             }
             is FinishOutcome.HttpFailure -> {
+                if (outcome.statusCode == 503 && askOfficeAgain(task, id, transfer)) return
                 transfer ?: return
                 active.remove(id)
                 val kind = DownloadFailureClassifier.fromHttpStatus(outcome.statusCode) ?: DownloadFailureKind.Unknown
+                if (outcome.statusCode == 410 && transfer.request?.sourceUrl?.let(::isOfficeWaitFileUrl) == true) {
+                    return fail(transfer, "OFFICE could not make this download")
+                }
                 val message = httpFailureMessage(outcome.statusCode, kind)
                 val attempt = (retryAttempts[id] ?: 0) + 1
                 if (retryPolicy.shouldRetry(attempt, kind)) scheduleRetry(transfer, attempt, message) else fail(transfer, message)
@@ -767,6 +777,49 @@ internal class IosBackgroundDownloadsImpl : NSObject(), NSURLSessionDownloadDele
             }
             FinishOutcome.Untracked -> Unit
         }
+    }
+
+    /**
+     * Fork (firefountain): OFFICE held a wait-file request until its time ran out and answered
+     * "not ready yet" (503). Asks again at once, also when iOS woke the app in the background for
+     * this: the new request is queued before iOS is told the session's events are handled, so the
+     * wait goes on without the app being opened and without any notification.
+     */
+    private fun askOfficeAgain(task: NSURLSessionDownloadTask, id: String, transfer: ActiveTransfer?): Boolean {
+        val original = task.originalRequest ?: return false
+        val url = original.URL?.absoluteString ?: return false
+        if (!isOfficeWaitFileUrl(url)) return false
+        if (transfer?.deliberatelyCancelled == true) {
+            active.remove(id)
+            return true
+        }
+        retryAttempts.remove(id)
+        val request = transfer?.request
+        if (transfer != null && request != null) {
+            active.remove(id)
+            InAppLogger.info(TAG, "$id: OFFICE is still working; waiting again")
+            startRequest(id, request, transfer.callbacks, 0L, IosTransferJournal.load(id), null)
+            return true
+        }
+        if (active[id] != null) return true // a newer request already took over
+        val record = IosTransferJournal.load(id) ?: return true // deleted meanwhile
+        if (desiredStatus[id] == DownloadStatus.Paused) return true
+        // Woken after a relaunch: nothing tracks this download yet. Queue the same request again
+        // and leave the new task for the download to adopt when it is restored.
+        val again = ensureSessionCreated().downloadTaskWithRequest(original)
+        again.taskDescription = id
+        IosTransferJournal.save(
+            record.copy(
+                taskIdentifier = again.taskIdentifier.toLong(),
+                state = JournalState.Active.name,
+                bytesReceived = 0L,
+                updatedAtEpochMs = DownloadsClock.nowEpochMs(),
+            ),
+        )
+        liveTasks[id] = again
+        InAppLogger.info(TAG, "$id: OFFICE is still working; waiting again (in the background)")
+        again.resume()
+        return true
     }
 
     private fun handleTaskError(

@@ -54,6 +54,12 @@ data class OfficeLink(
     val attempt: Int? = null,
     /** Output preset to ask for; null = OFFICE's standard 720p-hevc. */
     val quality: String? = null,
+    /**
+     * Fork (firefountain): OFFICE v1.4 "wait-file" URL this download was handed to the system's
+     * background download service with. OFFICE holds it until the file is ready, so the file arrives
+     * while the app is suspended, with no polling and no notifications.
+     */
+    val waitUrl: String? = null,
 )
 
 object OfficeJobState {
@@ -68,9 +74,31 @@ object OfficeJobState {
     const val CANCELLED = "cancelled"
 }
 
-/** True while OFFICE still has to produce the file; such downloads are never started locally. */
+/** True while OFFICE still has to produce the file. */
 val DownloadItem.isAwaitingOffice: Boolean
     get() = office != null && office.state != OfficeJobState.READY
+
+/**
+ * Fork (firefountain): waiting on OFFICE with nothing to start yet. A download handed over with
+ * OFFICE's wait-file URL is started right away instead: the system holds it until OFFICE is done.
+ */
+val DownloadItem.isBlockedOnOffice: Boolean
+    get() = isAwaitingOffice && !isOfficeWait
+
+/** Fork (firefountain): this download is (or will be) a held OFFICE wait-file request. */
+val DownloadItem.isOfficeWait: Boolean
+    get() = office?.waitUrl != null && sourceUrl == office.waitUrl
+
+/** How long OFFICE holds one wait-file request before answering "not yet, ask again". */
+internal const val OFFICE_WAIT_SECONDS = 1200
+
+internal fun officeWaitFileUrl(api: String, jobId: String): String =
+    "${api.trimEnd('/')}/jobs/$jobId/file?wait=$OFFICE_WAIT_SECONDS"
+
+private val officeWaitFilePattern = Regex("""/jobs/j_[0-9A-Z]{26}/file\?wait=\d+$""")
+
+/** True for an OFFICE wait-file URL: such a request may be held for minutes and answers 503 = "ask again". */
+internal fun isOfficeWaitFileUrl(url: String): Boolean = officeWaitFilePattern.containsMatchIn(url)
 
 // ---------------------------------------------------------------------- wire format (contract v1)
 

@@ -19,11 +19,13 @@ internal data class DownloadQueuePolicy(
 
     /** The oldest queued download that may start now, or null when none can. */
     fun nextToStart(items: List<DownloadItem>): DownloadItem? {
-        val downloading = items.filter { it.status == DownloadStatus.Downloading }
+        // Fork (firefountain): held OFFICE requests move no data while OFFICE works, so they neither
+        // take a slot nor wait for one.
+        val downloading = items.filter { it.status == DownloadStatus.Downloading && !(it.isOfficeWait && it.isAwaitingOffice) }
         return items
-            .filter { it.status == DownloadStatus.Queued && !it.isAwaitingOffice }
+            .filter { it.status == DownloadStatus.Queued && !it.isBlockedOnOffice }
             .sortedWith(queueOrder)
-            .firstOrNull { canStart(it.showKey, downloading) }
+            .firstOrNull { (isNetworkAllowed && it.isOfficeWait && it.isAwaitingOffice) || canStart(it.showKey, downloading) }
     }
 
     companion object {

@@ -15,6 +15,8 @@ object OfficeFeature {
     const val AUTO_SOURCE = "auto-source"
     const val SMALL_PRESET = "small-preset"
     const val MULTI_CONNECTION = "multi-connection"
+    /** v1.4: GET {api}/jobs/{id}/file?wait=N holds the request until the file is ready. */
+    const val WAIT_FILE = "wait-file"
 }
 
 object OfficeQuality {

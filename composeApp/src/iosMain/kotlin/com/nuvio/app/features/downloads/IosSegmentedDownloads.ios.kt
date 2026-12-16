@@ -354,6 +354,8 @@ internal class IosSegmentedDownloadsImpl : NSObject(), NSURLSessionDownloadDeleg
             record != null && record.isResumable -> resumeSegmented(record, request, callbacks)
             record?.segmentedState == SegmentedState.Disabled -> singleConnection(downloadId, request, callbacks)
             singleEngineKnows(downloadId, fileName) -> singleConnection(downloadId, request, callbacks)
+            // Fork (firefountain): OFFICE holds this request until its file is ready; never probe it.
+            isOfficeWaitFileUrl(request.item.sourceUrl) -> singleConnection(downloadId, request, callbacks)
             SegmentedDownloadPlanner.isRelayedTorrent(
                 request.item.sourceUrl,
                 listOf(request.item.streamTitle, request.item.streamSubtitle),

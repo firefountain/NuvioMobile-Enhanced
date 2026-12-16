@@ -666,6 +666,7 @@ object DownloadsRepository {
                             ),
                         )
                     }
+                    _uiState.value.items.firstOrNull { it.id == item.id }?.let(::prepareOfficeSubtitles) // Fork (firefountain)
                     advanceDownloadQueue()
                 }
             },
@@ -803,6 +804,14 @@ object DownloadsRepository {
             return
         }
         if (existing.status == DownloadStatus.Completed) {
+            // Fork (firefountain): a wait-file download can finish before this poll saw "ready".
+            if (existing.office?.waitUrl != null && job.state == OfficeJobState.READY && existing.office.state != OfficeJobState.READY) {
+                val subtitles = job.file?.subtitles.orEmpty().map { StreamSubtitle(it.url, it.language.orEmpty(), it.name) }
+                mutateItem(existing.id) { it.copy(office = it.office?.mergedWith(job), sourceSubtitles = subtitles) }
+                persist()
+                _uiState.value.items.firstOrNull { it.id == existing.id }?.let(::prepareOfficeSubtitles)
+                return
+            }
             if (existing.office?.jobId != job.id) {
                 mutateItem(existing.id) { it.copy(office = it.office?.copy(jobId = job.id)) }
                 persist()
@@ -820,6 +829,19 @@ object DownloadsRepository {
             OfficeJobState.READY -> {
                 val file = job.file ?: return
                 if (existing.office?.state == OfficeJobState.READY) return
+                // Fork (firefountain): already fetching through the held wait-file request; keep it.
+                if (existing.isOfficeWait && existing.status != DownloadStatus.Failed) {
+                    mutateItem(existing.id) { item ->
+                        item.copy(
+                            office = item.office?.mergedWith(job),
+                            totalBytes = file.size ?: item.totalBytes,
+                            sourceSubtitles = file.subtitles.map { StreamSubtitle(it.url, it.language.orEmpty(), it.name) },
+                            streamTitle = if (item.streamTitle.startsWith("OFFICE")) item.streamTitle else "OFFICE • ${item.streamTitle}",
+                        )
+                    }
+                    persist()
+                    return
+                }
                 mutateItem(existing.id) { item ->
                     item.copy(
                         status = if (item.status == DownloadStatus.Paused) DownloadStatus.Paused else DownloadStatus.Queued,
@@ -843,8 +865,36 @@ object DownloadsRepository {
                 advanceDownloadQueue()
             }
             else -> {
+                // Fork (firefountain): OFFICE v1.4 can hold the file request until it is done. Hand it
+                // to the system's background downloads now, while the app is open, and let iOS wait.
+                val waitUrl = officeWaitFileUrl(endpoint.api, job.id)
+                if (existing.office?.waitUrl == null && OfficeFeature.WAIT_FILE in OfficeRelay.features.value &&
+                    existing.status != DownloadStatus.Paused
+                ) {
+                    mutateItem(existing.id) { item ->
+                        item.copy(
+                            office = item.office?.mergedWith(job)?.copy(waitUrl = waitUrl),
+                            sourceUrl = waitUrl,
+                            sourceHeaders = emptyMap(),
+                            sourceResponseHeaders = emptyMap(),
+                            subtitleRequests = emptyList(),
+                            sourceSubtitles = emptyList(),
+                            fileName = item.fileName.substringBeforeLast('.') + ".mp4",
+                            downloadedBytes = 0L,
+                            status = if (item.status == DownloadStatus.Downloading) item.status else DownloadStatus.Queued,
+                            errorMessage = null,
+                            transfer = item.transfer.copy(phase = DownloadPhase.OnOffice.name),
+                        )
+                    }
+                    persist()
+                    InAppLogger.info("Downloads/OFFICE", "${existing.id}: handed to iOS to wait for OFFICE (${job.id})")
+                    advanceDownloadQueue()
+                    return
+                }
                 val merged = existing.office?.mergedWith(job)
-                if (merged != existing.office) {
+                // Fork (firefountain): a held request that gave up (e.g. away from home) asks again.
+                val retryWait = existing.isOfficeWait && existing.status == DownloadStatus.Failed
+                if (merged != existing.office || retryWait) {
                     mutateItem(existing.id) { item ->
                         item.copy(
                             office = merged,
@@ -854,6 +904,7 @@ object DownloadsRepository {
                         )
                     }
                     persist()
+                    if (retryWait) advanceDownloadQueue()
                 }
             }
         }
@@ -1039,7 +1090,22 @@ object DownloadsRepository {
         )
         _hasUnseenCompleted.value = true
         persist()
+        _uiState.value.items.firstOrNull { it.id == downloadId }?.let(::prepareOfficeSubtitles) // Fork (firefountain)
         advanceDownloadQueue()
+    }
+
+    /**
+     * Fork (firefountain): a wait-file download starts before OFFICE has named its subtitle files, so
+     * they are saved once both the video is here and OFFICE has listed them.
+     */
+    private fun prepareOfficeSubtitles(item: DownloadItem) {
+        if (item.office?.waitUrl == null || item.status != DownloadStatus.Completed) return
+        val localFileUri = item.localFileUri ?: return
+        if (item.sourceSubtitles.isEmpty()) return
+        scope.launch {
+            runCatching { DownloadSubtitles.prepare(item, localFileUri) }
+                .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+        }
     }
 
     /** Forgets a transfer's handle and its progress-save timestamp. */

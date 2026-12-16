@@ -371,7 +371,7 @@ private fun activeStatusText(item: DownloadItem, speedBytesPerSecond: Long?): St
         formatBytes(item.downloadedBytes)
     }
     val phase = DownloadStateMachine.phaseOf(item)
-    item.office?.takeIf { item.isAwaitingOffice && item.status != DownloadStatus.Paused }?.let { link ->
+    item.office?.takeIf { item.isAwaitingOffice && item.status != DownloadStatus.Paused && item.downloadedBytes == 0L }?.let { link ->
         val percent = "${(link.progress * 100f).toInt()}%"
         return when (link.state) {
             OfficeJobState.SUBMITTING -> link.message ?: stringResource(Res.string.downloads_fork_office_submitting)

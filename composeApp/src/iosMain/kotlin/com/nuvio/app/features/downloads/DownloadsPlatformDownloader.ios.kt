@@ -157,7 +157,9 @@ internal actual object DownloadsPlatformDownloader {
         onPaused: () -> Unit,
         onQueued: () -> Unit,
     ): DownloadsTaskHandle {
-        prepareDownloadSubtitles(request.item.id, request)
+        // Fork (firefountain): OFFICE names its subtitle files only once the file is ready; a held
+        // wait-file download saves them when it completes (DownloadsRepository).
+        if (!request.item.isOfficeWait) prepareDownloadSubtitles(request.item.id, request)
         // Torrent streams are served by the in-app P2P engine, which the background session cannot
         // reach: it transfers out of process and keeps running while the app is suspended, with no
         // engine to read from. Those downloads therefore always run in-app, as upstream does.
