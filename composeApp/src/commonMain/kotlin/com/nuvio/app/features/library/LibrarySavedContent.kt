@@ -114,7 +114,7 @@ internal fun LibrarySavedControls(
     }
 
     val leadingChips: @Composable (Boolean) -> Unit = { fillWidth ->
-        if (layoutMode == LibraryLayoutMode.VERTICAL && sourceMode.isRemoteTrackingSource) {
+        if (layoutMode == LibraryLayoutMode.VERTICAL) {
             val selectedSection = verticalProjection.availableSections
                 .firstOrNull { section -> section.type == verticalProjection.selectedSectionKey }
             FacetSlot(fillWidth) {
@@ -393,7 +393,7 @@ private fun LibraryFilterRow(
 }
 
 @Composable
-private fun libraryWatchedFilterLabel(filter: LibraryWatchedFilter): String =
+internal fun libraryWatchedFilterLabel(filter: LibraryWatchedFilter): String =
     when (filter) {
         LibraryWatchedFilter.ALL -> stringResource(Res.string.library_watched_filter_all)
         LibraryWatchedFilter.WATCHED -> stringResource(Res.string.library_watched_filter_watched)
